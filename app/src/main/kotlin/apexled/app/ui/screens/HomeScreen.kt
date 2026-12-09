@@ -1,5 +1,9 @@
 package apexled.app.ui.screens
 
+import apexled.app.ui.components.toColor
+import apexled.app.ui.components.SpeedGauge
+import apexled.app.ui.components.LinkLook
+import apexled.app.ui.components.ConnectionTile
 import apexled.app.data.TurnSide
 import apexled.app.data.LedSide
 import androidx.compose.ui.Alignment
@@ -109,6 +113,81 @@ fun HomeScreen(graph: AppGraph) {
             }
         }
 
+        // ---- painel: roda e fitas lado a lado, velocímetro -----------------------------------
+        val searching by graph.searchingWheel.collectAsState()
+        val ledState by graph.ledState.collectAsState()
+        var confirm by remember { mutableStateOf<String?>(null) }
+        val running = source != null
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val wLook = when {
+                srcStatus is SourceStatus.Connected -> LinkLook.ON
+                searching || srcStatus is SourceStatus.Connecting -> LinkLook.BUSY
+                else -> LinkLook.OFF
+            }
+            ConnectionTile(
+                "Roda",
+                when { searching -> "Procurando…"; else -> model ?: settings.wheelName ?: "Nenhuma roda" },
+                when { settings.source == SourceKind.DIRECT_BLE && settings.wheelAddress == null -> "Toque para escolher"; running || searching -> "Toque para desconectar"; else -> "Toque para conectar" },
+                wLook, Modifier.weight(1f),
+            ) {
+                when {
+                    settings.source == SourceKind.DIRECT_BLE && settings.wheelAddress == null -> if (hasPerm) scan = ScanTarget.WHEEL
+                    running || searching -> confirm = "wheel"
+                    else -> graph.startSource()
+                }
+            }
+            val total = 1 + extras.size
+            val lLook = when {
+                settings.ledSimulated || ledLink == LedLinkState.CONNECTED -> LinkLook.ON
+                ledLink == LedLinkState.DISCONNECTED -> LinkLook.OFF
+                else -> LinkLook.BUSY
+            }
+            ConnectionTile(
+                "Fitas",
+                if (settings.ledAddress == null && !settings.ledSimulated) "Nenhuma fita" else if (total > 1) "$total fitas" else (ledName ?: settings.ledName ?: "1 fita"),
+                when { settings.ledAddress == null && !settings.ledSimulated -> "Toque para buscar"; lLook == LinkLook.OFF -> "Toque para conectar"; else -> "Toque para desconectar" },
+                lLook, Modifier.weight(1f),
+            ) {
+                when {
+                    settings.ledAddress == null && !settings.ledSimulated -> if (hasPerm) scan = ScanTarget.LED
+                    settings.ledSimulated -> Unit
+                    lLook == LinkLook.OFF -> graph.connectLed(settings.ledAddress!!, settings.ledName)
+                    else -> confirm = "led"
+                }
+            }
+        }
+        val fc = settings.safety.fixedColor
+        SpeedGauge(
+            speedKmh = telemetry?.speedKmh, pwm = telemetry?.pwm, battery = telemetry?.batteryPercent,
+            maxKmh = settings.activeProfile.maxSpeedKmh,
+            color = (safety?.frame?.color ?: ledState.color).toColor(),
+            standby = if (fc.enabled && fc.kind == apexled.safety.RestKind.TWO_COLORS && fc.color2 != null) listOf(fc.color.toColor(), fc.color2!!.toColor())
+                else if (fc.enabled && fc.kind == apexled.safety.RestKind.COLOR) listOf(fc.color.toColor(), fc.color.toColor().copy(alpha = 0.3f))
+                else emptyList(),
+            critical = safety?.flashing == true,
+        )
+        // roda conectada mas sem dados reconhecidos: oferece o diagnóstico para mandar
+        (source as? apexled.data.DirectBleSource)?.let { d ->
+            val diag by d.diagnostics.collectAsState()
+            val noData = srcStatus is SourceStatus.Connected && telemetry == null
+            if (noData || settings.technicalMode) {
+                val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+                if (noData) Text("A roda conectou, mas ainda não mandou dados que o app reconheça.", style = MaterialTheme.typography.bodyMedium, color = WarnAmber)
+                diag?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                BigButton("Copiar diagnóstico", { clip.setText(androidx.compose.ui.text.AnnotatedString(d.diagnosticReport())); graph.notify("Diagnóstico copiado. Cole na conversa com o suporte.") },
+                    Modifier.fillMaxWidth(), primary = false)
+            }
+        }
+        confirm?.let { what ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { confirm = null },
+                title = { Text(if (what == "wheel") "Desconectar a roda?" else "Desconectar as fitas?") },
+                text = { Text(if (what == "wheel") "As luzes de segurança param de acompanhar a roda." else "As fitas ficam na última cor que receberam.") },
+                confirmButton = { androidx.compose.material3.TextButton({ if (what == "wheel") graph.stopSource() else graph.disconnectLed(); confirm = null }) { Text("Desconectar") } },
+                dismissButton = { androidx.compose.material3.TextButton({ confirm = null }) { Text("Cancelar") } },
+            )
+        }
+
         // ---- Fitas -------------------------------------------------------------------------
         if (settings.ledAddress == null && !settings.ledSimulated) {
             SectionCard("Fitas de LED", "Conecte a primeira placa SP621E. Depois dá para adicionar até 10.") {
@@ -116,13 +195,6 @@ fun HomeScreen(graph: AppGraph) {
             }
         } else {
             StripsCard(graph, hasPerm) { addingExtra = true; scan = ScanTarget.LED }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!settings.ledSimulated) {
-                    if (ledLink != LedLinkState.DISCONNECTED) BigButton("Desconectar fitas", { graph.disconnectLed() }, Modifier.weight(1f), primary = false)
-                    else BigButton("Reconectar fitas", { graph.connectLed(settings.ledAddress!!, settings.ledName) }, Modifier.weight(1f), primary = false, enabled = hasPerm)
-                    BigButton("Trocar principal", { scan = ScanTarget.LED }, Modifier.weight(1f), primary = false, enabled = hasPerm)
-                }
-            }
         }
         if (settings.technicalMode || settings.ledSimulated) SwitchRow("Fita simulada (sem Bluetooth)", settings.ledSimulated, { graph.setLedSimulated(it) },
             hint = "Mostra a fita na tela e registra os comandos. Útil para testar sem o hardware.")
@@ -132,8 +204,7 @@ fun HomeScreen(graph: AppGraph) {
         }
 
         // ---- Roda --------------------------------------------------------------------------
-        SectionCard("Roda", "Fonte da telemetria e perfil") {
-            val running = source != null
+        SectionCard("Roda", "Rodas salvas, perfil e fonte dos dados") {
             val kinds = if (settings.technicalMode) SourceKind.entries else listOf(SourceKind.DIRECT_BLE).let { if (settings.source in it) it else it + settings.source }
             ChipRow(kinds, settings.source, { it.label() }, { k -> if (!running) graph.update { s -> s.copy(source = k) } })
             if (running) Text("Pare a conexão para trocar a fonte.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -145,9 +216,16 @@ fun HomeScreen(graph: AppGraph) {
                 SourceKind.DIRECT_BLE -> {
                     Text("O app conecta direto à roda (recomendado: menor latência). A roda só aceita UMA conexão: feche o WheelLog antes.",
                         style = MaterialTheme.typography.bodyMedium)
-                    Text((settings.wheelName ?: "Nenhuma roda escolhida") + (settings.wheelAddress?.let { "  ·  $it" } ?: ""),
+                    if (settings.knownWheels.size > 1) Text("Com mais de uma roda salva, o app conecta na que estiver ligada por perto.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    BigButton("Escolher roda", { scan = ScanTarget.WHEEL }, Modifier.fillMaxWidth(), primary = false, enabled = hasPerm && !running)
+                    settings.knownWheels.forEach { w ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text((if (w.address == settings.wheelAddress) "● " else "○ ") + (w.name ?: w.address), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+                                color = if (w.address == settings.wheelAddress) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            androidx.compose.material3.TextButton({ graph.forgetWheel(w.address) }, enabled = !running) { Text("Esquecer") }
+                        }
+                    }
+                    BigButton("+ Adicionar roda", { scan = ScanTarget.WHEEL }, Modifier.fillMaxWidth(), primary = false, enabled = hasPerm && !running)
                 }
                 SourceKind.WHEELLOG_BRIDGE -> Text(
                     "Lê os broadcasts que o WheelLog já emite (com.cooper.wheellog.wheelDataAvailable). Abra o WheelLog e conecte a roda por lá. " +
@@ -169,18 +247,16 @@ fun HomeScreen(graph: AppGraph) {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             (srcStatus as? SourceStatus.Failed)?.let { Text(it.reason, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error) }
-            if (settings.technicalMode) (source as? apexled.data.DirectBleSource)?.let { d ->
-                val diag by d.diagnostics.collectAsState()
-                diag?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
 
             SwitchRow("Conectar sozinho ao abrir o app", settings.autoConnectWheel, { v -> graph.update { it.copy(autoConnectWheel = v) } })
-            if (!running) BigButton("Conectar / iniciar", { graph.startSource() }, Modifier.fillMaxWidth(), enabled = settings.source == SourceKind.SIMULATOR || hasPerm || settings.source == SourceKind.WHEELLOG_BRIDGE)
-            else DangerButton("Parar", { graph.stopSource() }, Modifier.fillMaxWidth())
+            if (settings.source != SourceKind.DIRECT_BLE) {
+                if (!running) BigButton("Iniciar", { graph.startSource() }, Modifier.fillMaxWidth())
+                else DangerButton("Parar", { graph.stopSource() }, Modifier.fillMaxWidth())
+            }
         }
 
         // ---- Telemetria --------------------------------------------------------------------
-        SectionCard("Telemetria") { TelemetryGrid(telemetry) }
+        SectionCard("Detalhes da roda") { TelemetryGrid(telemetry) }
 
         safety?.let { s ->
             SectionCard("Margem de segurança") {
@@ -202,7 +278,7 @@ fun HomeScreen(graph: AppGraph) {
                 scan = null
                 if (target == ScanTarget.LED && addingExtra) { addingExtra = false; graph.addExtraLed(d.address, d.name) }
                 else if (target == ScanTarget.LED) graph.connectLed(d.address, d.name)
-                else graph.update { it.copy(wheelAddress = d.address, wheelName = d.name) }
+                else graph.chooseWheel(d.address, d.name)
             })
         }
     }

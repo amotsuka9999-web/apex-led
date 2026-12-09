@@ -14,7 +14,14 @@ data class AppSettings(
     val activeProfileId: String = "begode-a2",
     /** Detectar o perfil pelo modelo que a roda informa (Veteran informa; Begode/Gotway não). */
     val autoDetectProfile: Boolean = true,
-    val safety: SafetyConfig = SafetyConfig(),
+    /** Padrão de quem instala agora: modo Combinado e stand-by ciano ↔ roxo (a fita nunca fica apagada parada). */
+    val safety: SafetyConfig = SafetyConfig(
+        mode = apexled.safety.SafetyMode.COMBINED,
+        fixedColor = apexled.safety.FixedColorConfig(
+            enabled = true, kind = apexled.safety.RestKind.TWO_COLORS,
+            color = Rgb(0, 210, 255), color2 = Rgb(170, 0, 255), periodMs = 4000,
+        ),
+    ),
     val source: SourceKind = SourceKind.DIRECT_BLE,
     val wheelAddress: String? = null,
     val wheelName: String? = null,
@@ -38,6 +45,8 @@ data class AppSettings(
     val tripLog: Boolean = false,
     /** Conecta sozinho na última roda ao abrir o app. */
     val autoConnectWheel: Boolean = true,
+    /** Rodas já usadas (ex.: Apex e Aero). Ao conectar, o app procura qual delas está por perto. */
+    val knownWheels: List<SavedWheel> = emptyList(),
     val led: LedState = LedState(),
 ) {
     val activeProfile: WheelProfile
@@ -104,3 +113,4 @@ data class VoiceConfig(
     val phoneBatteryBelow: Int = 20,
 )
 
+data class SavedWheel(val address: String, val name: String?)

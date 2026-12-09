@@ -20,22 +20,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.core.view.WindowCompat
 import apexled.app.data.ThemeMode
 
+/** Escuro "neon": fundo quase preto azulado, ciano elétrico como destaque e roxo como secundária. */
 private val Dark = darkColorScheme(
-    primary = Color(0xFF58D6C0),
-    onPrimary = Color(0xFF00201B),
-    primaryContainer = Color(0xFF0F3D36),
-    onPrimaryContainer = Color(0xFFB6F2E6),
-    secondary = Color(0xFF9FB4C8),
-    background = Color(0xFF0B0D10),
-    onBackground = Color(0xFFE6EDF3),
-    surface = Color(0xFF12161B),
-    onSurface = Color(0xFFE6EDF3),
-    surfaceVariant = Color(0xFF1B2128),
-    onSurfaceVariant = Color(0xFFA9B6C3),
-    surfaceContainer = Color(0xFF161B21),
-    surfaceContainerHigh = Color(0xFF1B2128),
-    outline = Color(0xFF3A4550),
-    error = Color(0xFFFF6B6B),
+    primary = Color(0xFF22E5FF),
+    onPrimary = Color(0xFF001F26),
+    primaryContainer = Color(0xFF06343D),
+    onPrimaryContainer = Color(0xFFB8F6FF),
+    secondary = Color(0xFFA78BFF),
+    onSecondary = Color(0xFF1A0B40),
+    secondaryContainer = Color(0xFF2A1C55),
+    onSecondaryContainer = Color(0xFFE3DAFF),
+    tertiary = Color(0xFFFF4FD8),
+    background = Color(0xFF070A0F),
+    onBackground = Color(0xFFE8F1F8),
+    surface = Color(0xFF0C1118),
+    onSurface = Color(0xFFE8F1F8),
+    surfaceVariant = Color(0xFF151C26),
+    onSurfaceVariant = Color(0xFF93A4B8),
+    surfaceContainer = Color(0xFF0F151E),
+    surfaceContainerHigh = Color(0xFF141C27),
+    surfaceContainerHighest = Color(0xFF1A2431),
+    outline = Color(0xFF2A3747),
+    outlineVariant = Color(0xFF1C2633),
+    error = Color(0xFFFF5A6E),
 )
 
 private val Light = lightColorScheme(

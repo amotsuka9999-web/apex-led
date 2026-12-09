@@ -69,6 +69,10 @@ class GattClient(
     private var address: String? = null
     private var layouts: List<GattLayout> = listOf(GattLayout.UART)
 
+    private val _services = MutableStateFlow<String?>(null)
+    /** Serviços/características achados na última conexão, resumidos (ex.: "ffe0[ffe1] 180a[2a29]"), para diagnóstico. */
+    val services: StateFlow<String?> = _services.asStateFlow()
+
     private val _layout = MutableStateFlow<GattLayout?>(null)
     /** Layout de serviços encontrado na última conexão (define o protocolo da roda). */
     val layout: StateFlow<GattLayout?> = _layout.asStateFlow()
@@ -152,8 +156,13 @@ class GattClient(
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            fun short(u: UUID) = u.toString().let { if (it.endsWith("-0000-1000-8000-00805f9b34fb")) it.substring(4, 8) else it.substring(0, 8) }
+            _services.value = runCatching {
+                g.services.joinToString(" ") { sv -> short(sv.uuid) + "[" + sv.characteristics.joinToString(",") { short(it.uuid) } + "]" }
+            }.getOrNull()
             var found: Triple<GattLayout, BluetoothGattCharacteristic, BluetoothGattCharacteristic>? = null
             if (status == BluetoothGatt.GATT_SUCCESS) for (l in layouts) {
+                if (l.unless != null && g.getService(l.service)?.getCharacteristic(l.unless) != null) continue
                 val n = g.getService(l.service)?.getCharacteristic(l.notify) ?: continue
                 val w = g.getService(l.writeService)?.getCharacteristic(l.write) ?: continue
                 found = Triple(l, n, w); break
@@ -250,6 +259,8 @@ data class GattLayout(
     val notify: UUID,
     val writeService: UUID = service,
     val write: UUID = notify,
+    /** Não usar este layout se o serviço tiver esta característica (desempate entre módulos parecidos). */
+    val unless: UUID? = null,
 ) {
     companion object {
         private fun u(s: String) = UUID.fromString(s)
@@ -259,6 +270,8 @@ data class GattLayout(
         val INMOTION_V1 = GattLayout(
             "Inmotion V1", u("0000ffe0-0000-1000-8000-00805f9b34fb"), u("0000ffe4-0000-1000-8000-00805f9b34fb"),
             u("0000ffe5-0000-1000-8000-00805f9b34fb"), u("0000ffe9-0000-1000-8000-00805f9b34fb"),
+            // módulos com FFE1 (Begode, Leaperkim/Nosfet, Kingsong) ficam no UART mesmo que tenham FFE4/FFE5
+            unless = u("0000ffe1-0000-1000-8000-00805f9b34fb"),
         )
         /** Inmotion V9/V11/V12/V13/V14/P6 (Nordic UART). */
         val INMOTION_V2 = GattLayout(

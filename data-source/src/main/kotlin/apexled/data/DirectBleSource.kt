@@ -59,6 +59,19 @@ class DirectBleSource(
     @Volatile private var bytesIn = 0L
     @Volatile private var framesOk = 0L
     @Volatile private var lastDiagMs = 0L
+    private val rawHead = StringBuilder()
+
+    /** Texto completo para copiar e mandar ao suporte: serviços, protocolo, contadores e os primeiros bytes crus. */
+    fun diagnosticReport(): String = buildString {
+        appendLine("Apex LED - diagnóstico da roda")
+        appendLine("Endereço: $address")
+        appendLine("Estado: ${gatt.state.value} · erro: ${gatt.lastError.value ?: "-"}")
+        appendLine("Layout: ${gatt.layout.value?.name ?: "-"} · decoder: ${decoder?.let { it::class.simpleName } ?: "-"} · modelo: ${decoder?.model ?: "-"}")
+        appendLine("Serviços: ${gatt.services.value ?: "-"}")
+        appendLine("Bytes: $bytesIn · leituras válidas: $framesOk")
+        appendLine("Primeiros bytes:")
+        append(synchronized(rawHead) { rawHead.toString() })
+    }
 
     private fun updateDiag(force: Boolean = false) {
         val now = clock.nowMs()
@@ -77,7 +90,7 @@ class DirectBleSource(
     override fun start() {
         if (jobs.isNotEmpty()) return
         decoder = null
-        bytesIn = 0; framesOk = 0
+        bytesIn = 0; framesOk = 0; synchronized(rawHead) { rawHead.setLength(0) }
         _status.value = SourceStatus.Connecting("Conectando à roda…")
         jobs = listOf(
             scope.launch {
@@ -106,6 +119,9 @@ class DirectBleSource(
                     }
                     if (model != null) _model.value = model
                     bytesIn += bytes.size; framesOk += list.size
+                    synchronized(rawHead) {
+                        if (rawHead.length < 1600) { bytes.forEach { rawHead.append("%02x".format(it)) }; rawHead.append('\n') }
+                    }
                     updateDiag()
                     if (list.isNotEmpty()) {
                         _telemetry.value = list.last().withBatteryFrom(profile())

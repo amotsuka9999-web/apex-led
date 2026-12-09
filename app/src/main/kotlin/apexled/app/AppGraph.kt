@@ -1,5 +1,9 @@
 package apexled.app
 
+import kotlinx.coroutines.Job
+import apexled.data.ble.BleScanner
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import apexled.safety.RestKind
 import android.content.Context
 import apexled.app.data.AppSettings
@@ -122,6 +126,7 @@ class AppGraph(private val context: Context) {
     /** Último aviso para o usuário (ex.: comando do SP621E sem protocolo conhecido). */
     val notice: StateFlow<String?> = _notices.asStateFlow()
     fun clearNotice() { _notices.value = null }
+    fun notify(msg: String) { _notices.value = msg }
 
     fun setLedSimulated(simulated: Boolean) {
         update { it.copy(ledSimulated = simulated) }
@@ -250,8 +255,45 @@ class AppGraph(private val context: Context) {
         _source.flatMapLatest { it?.telemetry ?: flowOf(null) }, _settings.map { it.activeProfile },
     ) { t, p -> t?.withBatteryFrom(p) }.stateIn(scope, SharingStarted.Eagerly, null)
 
+    /** Escolhe a roda (e lembra dela na lista de rodas conhecidas). */
+    fun chooseWheel(address: String, name: String?) = update { s ->
+        s.copy(wheelAddress = address, wheelName = name,
+            knownWheels = (listOf(apexled.app.data.SavedWheel(address, name)) + s.knownWheels.filter { it.address != address }).take(6))
+    }
+
+    fun forgetWheel(address: String) = update { s -> s.copy(knownWheels = s.knownWheels.filter { it.address != address }) }
+
+    private var pickJob: Job? = null
+    private val _searchingWheel = MutableStateFlow(false)
+    /** Procurando qual das rodas conhecidas está por perto. */
+    val searchingWheel: StateFlow<Boolean> = _searchingWheel.asStateFlow()
+
+    /**
+     * Conecta. Com mais de uma roda conhecida (ex.: Apex e Aero), procura por ~6 s qual está ligada por perto
+     * e conecta nela; se nenhuma aparecer, tenta a última usada.
+     */
     fun startSource() {
-        stopSource()
+        val s0 = _settings.value
+        if (s0.source == SourceKind.DIRECT_BLE && s0.knownWheels.size > 1 && BlePermissions.hasAll(context)) {
+            pickJob?.cancel()
+            _notices.value = null
+            pickJob = scope.launch {
+                _searchingWheel.value = true
+                val known = s0.knownWheels.associateBy { it.address }
+                val found = withTimeoutOrNull(6_000) {
+                    BleScanner(context).scan().first { it.address in known }
+                }
+                found?.let { d -> if (d.address != _settings.value.wheelAddress) chooseWheel(d.address, known[d.address]?.name ?: d.name) }
+                _searchingWheel.value = false
+                startSourceNow()
+            }
+            return
+        }
+        startSourceNow()
+    }
+
+    private fun startSourceNow() {
+        stopSourceInternal()
         val s = _settings.value
         val profile = { _settings.value.activeProfile }
         val src: WheelDataSource? = when (s.source) {
@@ -272,6 +314,11 @@ class AppGraph(private val context: Context) {
     }
 
     fun stopSource() {
+        pickJob?.cancel(); pickJob = null; _searchingWheel.value = false
+        stopSourceInternal()
+    }
+
+    private fun stopSourceInternal() {
         tripRecorder?.close(); tripRecorder = null
         _source.value?.stop()
         _source.value = null
