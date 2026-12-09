@@ -274,7 +274,8 @@ fun HomeScreen(graph: AppGraph) {
         graph.simulator?.let { sim -> if (source != null) SectionCard("Simulador") { SimulatorPanel(sim) } }
 
         scan?.let { target ->
-            ScanDialog(target, onDismiss = { scan = null; addingExtra = false }, onPick = { d ->
+            ScanDialog(target, known = if (target == ScanTarget.WHEEL) settings.knownWheels.associate { it.address to it.name } else emptyMap(),
+                onDismiss = { scan = null; addingExtra = false }, onPick = { d ->
                 scan = null
                 if (target == ScanTarget.LED && addingExtra) { addingExtra = false; graph.addExtraLed(d.address, d.name) }
                 else if (target == ScanTarget.LED) graph.connectLed(d.address, d.name)
