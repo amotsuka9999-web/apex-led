@@ -35,7 +35,9 @@ data class GotwayConfig(
 class GotwayDecoder(private val config: GotwayConfig = GotwayConfig()) : WheelDecoder {
     private val buffer = ArrayList<Byte>()
 
-    private var hardwarePwm: Float? = null        // preenchido após ver um frame 0x07 com PWM ≠ 0
+    private var hardwarePwm: Float? = null        // último PWM de hardware (frame 0x07)
+    private var hardwarePwmMs = 0L                // quando chegou (para expirar)
+    private var hardwarePwmSeen = false           // já vimos PWM ≠ 0: a partir daí 0% é um valor verdadeiro
     private var batteryCurrentA: Float? = null
     private var motorTempC: Float? = null
 
@@ -43,12 +45,14 @@ class GotwayDecoder(private val config: GotwayConfig = GotwayConfig()) : WheelDe
 
     @Synchronized
     override fun reset() {
-        buffer.clear(); hardwarePwm = null; batteryCurrentA = null; motorTempC = null
+        buffer.clear(); hardwarePwm = null; hardwarePwmSeen = false; batteryCurrentA = null; motorTempC = null
     }
 
     @Synchronized
     override fun feed(bytes: ByteArray, nowMs: Long): List<Telemetry> {
-        for (b in bytes) buffer.add(b)
+        // Entrada gigante (impossível no BLE, ≤ 512 B por pacote): só os últimos bytes importam; evita custo quadratico.
+        val input = if (bytes.size > MAX_BUFFER) bytes.copyOfRange(bytes.size - MAX_BUFFER, bytes.size) else bytes
+        for (b in input) buffer.add(b)
         if (buffer.size > MAX_BUFFER) buffer.dropFirst(buffer.size - MAX_BUFFER)
         val out = ArrayList<Telemetry>()
         while (true) {
@@ -86,7 +90,8 @@ class GotwayDecoder(private val config: GotwayConfig = GotwayConfig()) : WheelDe
                 batteryCurrentA = -f.s16(2) / 100f
                 motorTempC = f.s16(6).toFloat()
                 val pct = abs(f.s16(8))
-                if (pct > 0) hardwarePwm = pct / 100f
+                if (pct > 0) hardwarePwmSeen = true
+                if (hardwarePwmSeen) { hardwarePwm = pct / 100f; hardwarePwmMs = nowMs }
                 return null
             }
             0x00 -> Unit
@@ -98,7 +103,9 @@ class GotwayDecoder(private val config: GotwayConfig = GotwayConfig()) : WheelDe
         val imuTemp = f.s16(12) / 340f + 36.53f
 
         val frameAPwm = if (config.frameAPwmIsHardware) abs(f.s16(14)) / 1000f else null
-        val hw = hardwarePwm ?: frameAPwm
+        // PWM de hardware congelado (frames 0x07 pararam de chegar) não vale: volta à estimativa por velocidade e tensão.
+        val hwFresh = hardwarePwm?.takeIf { nowMs - hardwarePwmMs <= HW_PWM_VALID_MS }
+        val hw = hwFresh ?: frameAPwm
         val estimated = hw == null
         val pwm = hw ?: config.calibration.estimate(speedKmh, voltage)
         val current = batteryCurrentA ?: pwm?.let { it * phaseA }
@@ -117,5 +124,6 @@ class GotwayDecoder(private val config: GotwayConfig = GotwayConfig()) : WheelDe
     private companion object {
         const val FRAME_LEN = 24
         const val MAX_BUFFER = 512
+        const val HW_PWM_VALID_MS = 2_000L
     }
 }

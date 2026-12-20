@@ -178,9 +178,14 @@ class AppGraph(private val context: Context) {
     fun setLedSimulated(simulated: Boolean) {
         update { it.copy(ledSimulated = simulated) }
         if (simulated) {
-            gattLed.disconnect()
-            _extraLeds.value.forEach { it.gatt.disconnect() }
-            switchLed(fakeLed)
+            // Devolve as fitas reais ao estado manual e só então corta o BLE (senão ficam na última cor de segurança).
+            releaseStripsToManual()
+            scope.launch {
+                delay(RELEASE_FLUSH_MS)
+                gattLed.disconnect()
+                _extraLeds.value.forEach { it.gatt.disconnect() }
+                switchLed(fakeLed)
+            }
         } else {
             val addr = _settings.value.ledAddress
             if (addr != null) connectLed(addr, _settings.value.ledName)
@@ -487,7 +492,17 @@ class AppGraph(private val context: Context) {
                 // O laço NUNCA pode morrer em silêncio: registra e segue no próximo ciclo.
                 Log.e("ApexLed", "Erro no ciclo de segurança", t)
                 _notices.value = "Erro no ciclo de segurança (${t.javaClass.simpleName}); tentando de novo."
+                showFaultOnAllStrips()
             }
+        }
+    }
+
+    /** Último recurso: o ciclo falhou, então as fitas mostram a FALHA (âmbar) em vez de ficarem congeladas na última cor. */
+    private fun showFaultOnAllStrips() {
+        runCatching {
+            val set = _settings.value
+            val frame = engine.fault(clock.nowMs(), set.safety.sanitized(), apexled.safety.SafetyStatus.INVALID_DATA, apexled.safety.FaultReason.BAD_VALUES).frame
+            for ((c, _) in targets()) { c.applyFrame(frame); applied[c] = "safety" }
         }
     }
 

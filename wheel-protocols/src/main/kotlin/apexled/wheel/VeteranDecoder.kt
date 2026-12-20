@@ -48,7 +48,8 @@ class VeteranDecoder(private val config: VeteranConfig = VeteranConfig()) : Whee
         // Frame cortado há muito tempo não será completado: descarta (o WheelLog faz o mesmo após 100 ms).
         if (buffer.isNotEmpty() && nowMs - lastChunkMs > GAP_RESET_MS) buffer.clear()
         lastChunkMs = nowMs
-        for (b in bytes) buffer.add(b)
+        val input = if (bytes.size > MAX_BUFFER) bytes.copyOfRange(bytes.size - MAX_BUFFER, bytes.size) else bytes
+        for (b in input) buffer.add(b)
         if (buffer.size > MAX_BUFFER) buffer.dropFirst(buffer.size - MAX_BUFFER)
         val out = ArrayList<Telemetry>()
         while (true) {

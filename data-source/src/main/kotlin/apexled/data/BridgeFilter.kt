@@ -15,7 +15,8 @@ import kotlin.math.abs
  */
 class BridgeFilter(
     private val sdkInt: Int,
-    private val allowedPackages: Set<String> = setOf("com.cooper.wheellog"),
+    // Pacotes Android NÃO são hierárquicos: só aceita nomes exatos (release e debug do WheelLog), nunca "com.cooper.wheellog.*".
+    private val allowedPackages: Set<String> = setOf("com.cooper.wheellog", "com.cooper.wheellog.debug"),
 ) {
     sealed interface Result {
         data class Accepted(val telemetry: Telemetry, val senderVerified: Boolean) : Result
@@ -38,15 +39,17 @@ class BridgeFilter(
         battery: Int,
         temp: Int,
         nowMs: Long,
+        /** O extra "Speed" veio no broadcast? (sem ele o `Int` padrão 0 faria a roda parecer parada). */
+        hasSpeed: Boolean = true,
     ): Result {
         val verified = sdkInt >= 34
         if (verified) {
             val pkg = sentFromPackage ?: return Result.Rejected("remetente desconhecido")
-            if (allowedPackages.none { pkg == it || pkg.startsWith("$it.") }) return Result.Rejected("remetente não confiável ($pkg)")
+            if (pkg !in allowedPackages) return Result.Rejected("remetente não confiável ($pkg)")
         }
-        if (!hasPwm || !hasVoltage) return Result.Rejected("campos obrigatórios ausentes")
+        if (!hasPwm || !hasVoltage || !hasSpeed) return Result.Rejected("campos obrigatórios ausentes")
         if (voltage !in MIN_VOLTAGE..MAX_VOLTAGE) return Result.Rejected("tensão impossível")
-        if (abs(speed) > MAX_SPEED) return Result.Rejected("velocidade impossível")
+        if (speed == Int.MIN_VALUE || abs(speed) > MAX_SPEED) return Result.Rejected("velocidade impossível")
         if (pwm.isNaN() || pwm.isInfinite() || abs(pwm) > MAX_PWM) return Result.Rejected("PWM impossível")
         val speedKmh = abs(speed) / 100f
         if (lastMs != Long.MIN_VALUE && nowMs - lastMs in 0..JUMP_WINDOW_MS && abs(speedKmh - lastSpeedKmh) > MAX_JUMP_KMH) {

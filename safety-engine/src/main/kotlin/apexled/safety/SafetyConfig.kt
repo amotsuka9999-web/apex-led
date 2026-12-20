@@ -62,7 +62,46 @@ data class SafetyConfig(
     val speedStops: List<ColorStop>? = null,
     /** Modo Velocidade com escala própria: começa a piscar a partir desta velocidade (km/h). null = no limite. */
     val speedFlashKmh: Float? = null,
-)
+) {
+    /**
+     * Cópia com todos os números finitos e em faixas seguras. O motor usa isto em TODO ciclo: um valor `NaN`/`Infinity`
+     * vindo de configuração adulterada (ou de um `optDouble` do Android) nunca pode virar "uso NaN" nem desligar o
+     * modo Velocidade em silêncio (auditoria, B1/B2).
+     */
+    fun sanitized(): SafetyConfig {
+        fun Float.ok(d: Float, lo: Float, hi: Float) = (if (isFinite()) this else d).coerceIn(lo, hi)
+        return copy(
+            speedLimitKmh = speedLimitKmh?.takeIf { it.isFinite() && it >= 1f }?.coerceAtMost(400f),
+            speedFlashKmh = speedFlashKmh?.takeIf { it.isFinite() && it >= 1f }?.coerceAtMost(400f),
+            speedStops = speedStops?.filter { it.at.isFinite() }?.takeIf { it.size >= 2 },
+            brightness = brightness.coerceIn(0, 255),
+            attackSeconds = attackSeconds.ok(0f, 0f, 10f),
+            releaseSeconds = releaseSeconds.ok(1.5f, 0f, 30f),
+            hysteresis = hysteresis.ok(0.03f, 0f, 0.2f),
+            signalTimeoutMs = signalTimeoutMs.coerceIn(300L, 10_000L),
+            flashPeriodMs = flashPeriodMs.coerceIn(200L, 2_000L),
+            batteryFilterSeconds = batteryFilterSeconds.ok(5f, 0f, 30f),
+            fault = fault.copy(periodMs = fault.periodMs.coerceIn(300L, 5_000L)),
+            restPulse = restPulse.copy(
+                belowKmh = restPulse.belowKmh.ok(1f, 0f, 100f),
+                periodMs = restPulse.periodMs.coerceIn(500L, 20_000L),
+                minBrightnessFraction = restPulse.minBrightnessFraction.ok(0.35f, 0f, 1f),
+            ),
+            fixedColor = fixedColor.copy(
+                belowKmh = fixedColor.belowKmh.ok(5f, 0f, 400f),
+                periodMs = fixedColor.periodMs.coerceIn(400L, 60_000L),
+                effectId = fixedColor.effectId.coerceIn(0, 255),
+                effectSpeed = fixedColor.effectSpeed.coerceIn(1, 10),
+            ),
+            brake = brake.copy(
+                regenCurrentA = brake.regenCurrentA.ok(20f, 1f, 500f),
+                decelKmhPerS = brake.decelKmhPerS.ok(12f, 1f, 200f),
+                holdMs = brake.holdMs.coerceIn(50L, 5_000L),
+                flashPeriodMs = brake.flashPeriodMs.coerceIn(50L, 2_000L),
+            ),
+        )
+    }
+}
 
 object DefaultSpeedStops {
     val stops = listOf(

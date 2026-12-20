@@ -109,6 +109,11 @@ data class WheelProfile(
      * digita; em execução o app usa [sanitized], que nunca deixa um valor absurdo desligar a segurança em silêncio.
      */
     fun validationIssues(): List<String> = buildList {
+        val numbers = listOf(maxSpeedKmh, tiltbackSpeedKmh, nominalVoltage, fullVoltage, emptyVoltage, lowBatteryWarnPercent,
+            lowBatteryCriticalPercent, flashAbovePwm, voltageScale, pwmCalibration.rotationSpeedKmh, pwmCalibration.rotationVoltage,
+            pwmCalibration.powerFactor)
+        if (numbers.any { !it.isFinite() }) add("Há valores inválidos (NaN/infinito): o app usa valores seguros no lugar.")
+        if (batteryCurve.any { !it.voltage.isFinite() || !it.percent.isFinite() }) add("A curva de bateria tem pontos inválidos.")
         if (emptyVoltage >= fullVoltage) add("Tensão vazia precisa ser menor que a cheia (senão o fator de bateria fica desligado).")
         if (lowBatteryCriticalPercent >= lowBatteryWarnPercent) add("Bateria crítica precisa ser menor que o aviso.")
         if (maxSpeedKmh < 5f) add("Velocidade máxima muito baixa.")
@@ -119,7 +124,7 @@ data class WheelProfile(
 
     /** Devolve uma cópia com todos os campos finitos e dentro de faixas seguras (nunca lança). */
     fun sanitized(): WheelProfile {
-        fun Float.ok(d: Float, lo: Float, hi: Float) = if (isFinite()) coerceIn(lo, hi) else d
+        fun Float.ok(d: Float, lo: Float, hi: Float) = (if (isFinite()) this else d).coerceIn(lo, hi)   // o padrão também respeita a faixa: idempotente
         val full = fullVoltage.ok(67.2f, 10f, 500f)
         var empty = emptyVoltage.ok(full * 0.8f, 5f, 500f)
         if (empty >= full) empty = full * 0.8f
@@ -138,7 +143,8 @@ data class WheelProfile(
             nominalVoltage = nominalVoltage.ok(full * 0.88f, 10f, 500f),
             fullVoltage = full,
             emptyVoltage = empty,
-            batteryCurve = batteryCurve.filter { it.voltage.isFinite() && it.percent.isFinite() },
+            batteryCurve = batteryCurve.filter { it.voltage.isFinite() && it.percent.isFinite() }
+                .map { BatteryPoint(it.voltage.coerceIn(0f, 1_000f), it.percent.coerceIn(0f, 100f)) },
             pwmCalibration = cal,
             pwmStops = if (cleanStops.size >= 2) cleanStops else DefaultStops.pwm,
             flashAbovePwm = flashAbovePwm.ok(0.9f, 0.3f, 1f),
@@ -149,6 +155,7 @@ data class WheelProfile(
     }
 
     fun batteryPercentFor(voltage: Float): Float {
+        if (voltage.isNaN()) return 0f      // desconhecida: assume o pior (nunca silencia o aviso de bateria)
         val curve = batteryCurve.sortedBy { it.voltage }
         if (curve.size >= 2) {
             if (voltage <= curve.first().voltage) return curve.first().percent

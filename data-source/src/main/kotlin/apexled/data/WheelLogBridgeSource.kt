@@ -58,6 +58,7 @@ class WheelLogBridgeSource(
                         sentFromPackage = sender,
                         hasPwm = intent.hasExtra("PWM"),
                         hasVoltage = intent.hasExtra("Voltage"),
+                        hasSpeed = intent.hasExtra("Speed"),
                         speed = intent.getIntExtra("Speed", 0),
                         pwm = intent.getDoubleExtra("PWM", Double.NaN),
                         voltage = intent.getIntExtra("Voltage", 0),

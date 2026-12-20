@@ -175,7 +175,13 @@ class GattClient(
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(wait)
-            synchronized(lock) { if (wanted) openGatt() }
+            synchronized(lock) {
+                if (wanted) try { openGatt() } catch (e: Exception) {
+                    // Qualquer erro inesperado não pode parar a reconexão para sempre.
+                    _lastError.value = "Erro ao reconectar (${e.javaClass.simpleName})"
+                    failAndRetry()
+                }
+            }
         }
     }
 
@@ -233,7 +239,14 @@ class GattClient(
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            if (!stale() && descriptor.uuid == CCCD) markReady(gen)
+            if (stale() || descriptor.uuid != CCCD) return
+            if (status == BluetoothGatt.GATT_SUCCESS) markReady(gen)
+            else synchronized(lock) {
+                // Sem notificações a roda parece "conectada, mas muda": trata como falha e tenta de novo.
+                if (stale()) return
+                _lastError.value = "Não foi possível ativar as notificações do dispositivo (${GattErrors.describe(status)})"
+                failAndRetry()
+            }
         }
 
         @Deprecated("Deprecated in API 33")

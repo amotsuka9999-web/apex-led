@@ -187,18 +187,22 @@ class Sp621eController(
     private suspend fun flush() {
         if (resyncRequested) { resyncRequested = false; mirror = DeviceMirror() }
         val shots = synchronized(this) { val l = oneShots.toList(); oneShots.clear(); l }
+        var sentShots = 0
         val (planned, newMirror) = planPackets(mirror, _state.value)
         val all = shots + planned
         if (all.isEmpty()) return
         for ((i, p) in all.withIndex()) {
             val ok = transport.write(p)
             if (!ok) {
+                // Comandos de configuração (ordem de cor etc.) não são refeitos pelo resync: devolve os que não saíram.
+                synchronized(this) { shots.drop(sentShots).asReversed().forEach { oneShots.addFirst(it) } }
                 // Estado do controlador agora incerto: ressincroniza na próxima rodada.
                 mirror = DeviceMirror()
                 wake.trySend(Unit)
                 return
             }
             packetsWritten++
+            if (i < shots.size) sentShots = i + 1
             if (i < all.lastIndex) delay(interPacketDelayMs)
         }
         mirror = newMirror

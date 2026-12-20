@@ -364,7 +364,7 @@ class SafetyEngineTest {
     @Test fun outOfRangePwmIsClampedNotRejected() {
         assertEquals(1f, SafetyEngine().step(tel(0, pwm = 3.5f), 0).usage)
         assertTrue(SafetyEngine().step(tel(0, pwm = 3.5f), 0).flashing)   // PWM absurdamente alto: alerta máximo, não falha
-        assertEquals(0f, SafetyEngine().step(tel(0, pwm = -0.4f), 0).usage)
+        assertEquals(0.4f, SafetyEngine().step(tel(0, pwm = -0.4f), 0).usage, 1e-4f)   // sentido contrário: vale a magnitude
     }
 
     // ---- dados inválidos NUNCA viram verde (auditoria, achado 1) ----------------------------------

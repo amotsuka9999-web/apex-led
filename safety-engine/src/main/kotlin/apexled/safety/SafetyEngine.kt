@@ -89,6 +89,7 @@ open class SafetyEngine {
         profile: WheelProfile,
         config: SafetyConfig,
     ): SafetyOutput {
+        @Suppress("NAME_SHADOWING") val config = config.sanitized()
         val dt = if (lastNowMs < 0) 0f else ((nowMs - lastNowMs).coerceIn(0L, 2000L)) / 1000f
         lastNowMs = nowMs
 
@@ -96,7 +97,9 @@ open class SafetyEngine {
             hadSignal = false; batteryFiltered = null
             return fault(nowMs, config, SafetyStatus.NO_SIGNAL, FaultReason.NO_DATA)
         }
-        if (nowMs - telemetry.timestampMs > config.signalTimeoutMs) {
+        // Amostra com carimbo no futuro (relógio trocado) ou diferença que estoura: nunca fica "fresca" para sempre.
+        val age = try { Math.subtractExact(nowMs, telemetry.timestampMs) } catch (e: ArithmeticException) { Long.MAX_VALUE }
+        if (age > config.signalTimeoutMs || age < -FUTURE_TOLERANCE_MS) {
             hadSignal = false; batteryFiltered = null
             return fault(nowMs, config, SafetyStatus.NO_SIGNAL, FaultReason.STALE)
         }
@@ -190,6 +193,7 @@ open class SafetyEngine {
     private fun validate(t: Telemetry, profile: WheelProfile, config: SafetyConfig): FaultReason? {
         if (!t.speedKmh.isFinite() || t.speedKmh < 0f || t.speedKmh > MAX_PLAUSIBLE_SPEED_KMH) return FaultReason.BAD_VALUES
         if (!t.voltage.isFinite()) return FaultReason.BAD_VALUES
+        t.batteryPercent?.let { if (!it.isFinite()) return FaultReason.BAD_VALUES }
         if (config.checkVoltage && !profile.voltagePlausible(t.voltage)) return FaultReason.VOLTAGE_IMPLAUSIBLE
         val needsPwm = config.mode != SafetyMode.SPEED
         if (needsPwm) {
@@ -225,7 +229,7 @@ open class SafetyEngine {
 
     private fun pwmUsage(t: Telemetry, profile: WheelProfile): Float {
         val pwm = t.pwm ?: profile.pwmCalibration.estimate(t.speedKmh, t.voltage)
-        return sane(pwm)
+        return sane(pwm?.let { kotlin.math.abs(it) })
     }
 
     private fun speedLimit(profile: WheelProfile, config: SafetyConfig): Float = config.speedLimitKmh
@@ -345,5 +349,7 @@ open class SafetyEngine {
         const val ATTENTION_AT = 0.60f
         const val MAX_PLAUSIBLE_SPEED_KMH = 400f
         const val MIN_PERIOD_MS = 50L
+        /** Tolerância para carimbos ligeiramente à frente do relógio do motor (corrida entre threads). */
+        const val FUTURE_TOLERANCE_MS = 1_000L
     }
 }
