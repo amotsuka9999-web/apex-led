@@ -31,8 +31,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /**
- * Cliente GATT mínimo para o padrão "UART BLE" FFE0/FFE1 (rodas Gotway/Veteran e SP621E): conecta, descobre serviços,
- * liga notificações em uma característica e escreve nela.
+ * Cliente GATT mínimo: conecta, descobre serviços, liga notificações em uma característica e escreve em outra
+ * (UART FFE0/FFE1 das rodas Gotway/Veteran/Kingsong e do SP621E; Nordic UART e Inmotion via [GattLayout]).
  *
  * Robustez (auditoria, achado 7):
  *  - cada tentativa de conexão tem uma "geração"; callbacks de um GATT antigo (já fechado) são ignorados, então não
@@ -42,14 +42,17 @@ import java.util.UUID
  *    à UI o que está acontecendo (mensagens em português via [GattErrors]);
  *  - uma única cadeia de leitura de RSSI, cancelada ao desconectar;
  *  - permissão revogada em uso (SecurityException) vira erro claro, não crash.
- *
- * ⚠ Ainda não foi executado em hardware por este projeto: escrito a partir da API do Android.
  */
 @SuppressLint("MissingPermission") // permissões verificadas pela UI antes de conectar (BlePermissions)
 class GattClient(
     private val context: Context,
     private val scope: CoroutineScope,
     @Suppress("unused") private val tag: String = "gatt",
+    /**
+     * Sempre escrever COM resposta. O SP621E/BanlanX descarta escritas sem resposta: o `uniled`
+     * (banlanx device.py) usa `write_gatt_char(..., True)` e marca a versão sem resposta como "Do not use!".
+     */
+    private val alwaysWriteWithResponse: Boolean = false,
 ) {
     private val _state = MutableStateFlow(LedLinkState.DISCONNECTED)
     val state: StateFlow<LedLinkState> = _state.asStateFlow()
@@ -71,25 +74,33 @@ class GattClient(
     /** Falhas consecutivas desde a última conexão bem-sucedida. */
     val attempts: StateFlow<Int> = _attempts.asStateFlow()
 
+    private val _services = MutableStateFlow<String?>(null)
+    /** Serviços/características achados na última conexão, resumidos (ex.: "ffe0[ffe1] 180a[2a29]"), para diagnóstico. */
+    val services: StateFlow<String?> = _services.asStateFlow()
+
+    private val _layout = MutableStateFlow<GattLayout?>(null)
+    /** Layout de serviços encontrado na última conexão (define o protocolo da roda). */
+    val layout: StateFlow<GattLayout?> = _layout.asStateFlow()
+
     private val lock = Any()
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var characteristic: BluetoothGattCharacteristic? = null
+    @Volatile private var writeCharacteristic: BluetoothGattCharacteristic? = null
     @Volatile private var wanted = false
     @Volatile private var generation = 0
     private var address: String? = null
-    private var serviceUuid: UUID = FFE0
-    private var charUuid: UUID = FFE1
+    private var layouts: List<GattLayout> = listOf(GattLayout.UART)
     private var reconnectJob: Job? = null
     private var timeoutJob: Job? = null
     private var rssiJob: Job? = null
     private val writeMutex = Mutex()
     @Volatile private var pendingWrite: CompletableDeferred<Boolean>? = null
 
-    fun connect(address: String, serviceUuid: UUID = FFE0, charUuid: UUID = FFE1) {
+    /** Conecta e usa o primeiro layout de [layouts] que existir no aparelho. */
+    fun connect(address: String, layouts: List<GattLayout> = listOf(GattLayout.UART)) {
         synchronized(lock) {
             this.address = address
-            this.serviceUuid = serviceUuid
-            this.charUuid = charUuid
+            this.layouts = layouts
             wanted = true
             _attempts.value = 0
             reconnectJob?.cancel()
@@ -147,6 +158,7 @@ class GattClient(
     private fun teardown() {
         generation++
         characteristic = null
+        writeCharacteristic = null
         rssiJob?.cancel()
         gatt?.let { g -> runCatching { g.disconnect() }; runCatching { g.close() } }
         gatt = null
@@ -185,16 +197,29 @@ class GattClient(
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             if (stale()) return
-            val ch = g.getService(serviceUuid)?.getCharacteristic(charUuid)
-            if (status != BluetoothGatt.GATT_SUCCESS || ch == null) {
+            fun short(u: UUID) = u.toString().let { if (it.endsWith("-0000-1000-8000-00805f9b34fb")) it.substring(4, 8) else it.substring(0, 8) }
+            _services.value = runCatching {
+                g.services.joinToString(" ") { sv -> short(sv.uuid) + "[" + sv.characteristics.joinToString(",") { short(it.uuid) } + "]" }
+            }.getOrNull()
+            var found: Triple<GattLayout, BluetoothGattCharacteristic, BluetoothGattCharacteristic>? = null
+            if (status == BluetoothGatt.GATT_SUCCESS) for (l in layouts) {
+                if (l.unless != null && g.getService(l.service)?.getCharacteristic(l.unless) != null) continue
+                val n = g.getService(l.service)?.getCharacteristic(l.notify) ?: continue
+                val w = g.getService(l.writeService)?.getCharacteristic(l.write) ?: continue
+                found = Triple(l, n, w); break
+            }
+            if (found == null) {
                 synchronized(lock) {
                     if (stale()) return
-                    _lastError.value = "Este dispositivo não tem o serviço esperado (FFE0/FFE1): é a roda/fita certa?"
+                    _lastError.value = "Este dispositivo não tem o serviço esperado (${layouts.joinToString { it.name }}): é a roda/fita certa?"
                     failAndRetry()
                 }
                 return
             }
+            val (l, ch, w) = found
+            _layout.value = l
             characteristic = ch
+            writeCharacteristic = w
             runCatching { g.setCharacteristicNotification(ch, true) }
             val cccd = ch.getDescriptor(CCCD)
             if (cccd == null) { markReady(gen); return }
@@ -236,6 +261,9 @@ class GattClient(
             timeoutJob?.cancel()
             _attempts.value = 0
             _lastError.value = null
+            // Intervalo de conexão curto (~7,5–15 ms em vez de ~30–50 ms): cada escrita com resposta e cada
+            // notificação chegam mais rápido. Gasta um pouco mais de bateria, só enquanto conectado.
+            runCatching { gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
             _state.value = LedLinkState.CONNECTED
             rssiJob?.cancel()
             rssiJob = scope.launch {
@@ -248,14 +276,16 @@ class GattClient(
     }
 
     /**
-     * Escreve [data]. Usa escrita sem resposta quando a característica suporta (menor latência); senão escrita
-     * com resposta, aguardando a confirmação. Escritas são serializadas. Nunca lança.
+     * Escreve [data]. Usa escrita sem resposta quando a característica suporta (menor latência) — a menos que
+     * [alwaysWriteWithResponse] — senão escrita com resposta, aguardando a confirmação. Serializada. Nunca lança.
      */
     suspend fun write(data: ByteArray): Boolean = writeMutex.withLock {
         val g = gatt ?: return false
-        val ch = characteristic ?: return false
+        val ch = writeCharacteristic ?: return false
         if (_state.value != LedLinkState.CONNECTED) return false
-        val noResponse = ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
+        val canWrite = ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0
+        val noResponse = (!alwaysWriteWithResponse || !canWrite) &&
+            ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
         val type = if (noResponse) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         val waiter = CompletableDeferred<Boolean>()
         pendingWrite = if (noResponse) null else waiter
@@ -280,5 +310,39 @@ class GattClient(
         private const val MAX_BACKOFF_MS = 10_000L
         private const val RSSI_PERIOD_MS = 5_000L
         private const val WRITE_TIMEOUT_MS = 2_000L
+    }
+}
+
+/**
+ * Onde ficam as características de leitura (notificação) e escrita de um aparelho.
+ * Fontes dos UUIDs: WheelLog, utils/Constants.kt.
+ */
+data class GattLayout(
+    val name: String,
+    val service: UUID,
+    val notify: UUID,
+    val writeService: UUID = service,
+    val write: UUID = notify,
+    /** Não usar este layout se o serviço tiver esta característica (desempate entre módulos parecidos). */
+    val unless: UUID? = null,
+) {
+    companion object {
+        private fun u(s: String) = UUID.fromString(s)
+        /** UART FFE0/FFE1: Begode/Gotway, Leaperkim/Veteran, Nosfet, Kingsong e o SP621E. */
+        val UART = GattLayout("FFE0/FFE1", u("0000ffe0-0000-1000-8000-00805f9b34fb"), u("0000ffe1-0000-1000-8000-00805f9b34fb"))
+        /** Inmotion V5/V8/V10 (protocolo CAN): lê FFE0/FFE4 e escreve FFE5/FFE9. */
+        val INMOTION_V1 = GattLayout(
+            "Inmotion V1", u("0000ffe0-0000-1000-8000-00805f9b34fb"), u("0000ffe4-0000-1000-8000-00805f9b34fb"),
+            u("0000ffe5-0000-1000-8000-00805f9b34fb"), u("0000ffe9-0000-1000-8000-00805f9b34fb"),
+            // módulos com FFE1 (Begode, Leaperkim/Nosfet, Kingsong) ficam no UART mesmo que tenham FFE4/FFE5
+            unless = u("0000ffe1-0000-1000-8000-00805f9b34fb"),
+        )
+        /** Inmotion V9/V11/V12/V13/V14/P6 (Nordic UART). */
+        val INMOTION_V2 = GattLayout(
+            "Inmotion V2", u("6e400001-b5a3-f393-e0a9-e50e24dcca9e"), u("6e400003-b5a3-f393-e0a9-e50e24dcca9e"),
+            write = u("6e400002-b5a3-f393-e0a9-e50e24dcca9e"),
+        )
+        /** Ordem de detecção para rodas: os mais específicos primeiro. */
+        val WHEELS = listOf(INMOTION_V2, INMOTION_V1, UART)
     }
 }

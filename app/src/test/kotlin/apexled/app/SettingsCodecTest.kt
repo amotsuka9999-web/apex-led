@@ -26,6 +26,7 @@ class SettingsCodecTest {
             safety = d.safety.copy(mode = SafetyMode.BAR, stepped = true, speedLimitKmh = 42f, releaseSeconds = 3f,
                 fault = d.safety.fault.copy(style = FaultStyle.FAST_FLASH)),
             source = SourceKind.WHEELLOG_BRIDGE, wheelAddress = "AA:BB", ledAddress = "CC:DD", ledSimulated = false,
+            extraLeds = listOf(apexled.app.data.SavedLed("EE:FF", "Fita 2"), apexled.app.data.SavedLed("11:22", null)),
             theme = ThemeMode.LIGHT, disclaimerAccepted = true,
             led = d.led.copy(order = ColorOrder.GRB, pixelCount = 77, color = Rgb(9, 8, 7)),
         )
@@ -39,6 +40,7 @@ class SettingsCodecTest {
         assertEquals(FaultStyle.FAST_FLASH, back.safety.fault.style)
         assertEquals(SourceKind.WHEELLOG_BRIDGE, back.source)
         assertEquals("CC:DD", back.ledAddress)
+        assertEquals(edited.extraLeds, back.extraLeds)
         assertEquals(false, back.ledSimulated)
         assertEquals(ThemeMode.LIGHT, back.theme)
         assertEquals(ColorOrder.GRB, back.led.order)
@@ -66,27 +68,30 @@ class SettingsCodecTest {
 
     @Test fun profileModelsKeepDefaultsForMissingFields() {
         val s = SettingsCodec.decode("""{"profiles":[{"id":"x","name":"Minha","model":"CUSTOM"}]}""")
-        assertEquals("Minha", s.profiles.single().name)
-        assertEquals(WheelModel.CUSTOM, s.profiles.single().model)
-        assertTrue(s.profiles.single().pwmStops.size >= 2)
+        val p = s.profiles.first { it.id == "x" }
+        assertEquals("Minha", p.name)
+        assertEquals(WheelModel.CUSTOM, p.model)
+        assertEquals(apexled.core.WheelProtocol.AUTO, p.protocol)
+        assertTrue(p.pwmStops.size >= 2)
+        // perfis pré-cadastrados que faltavam entram depois dos salvos
+        assertTrue(s.profiles.any { it.model == WheelModel.KINGSONG })
+        assertTrue(s.profiles.any { it.model == WheelModel.INMOTION_V2 })
     }
 
     @Test fun newFieldsRoundTripAndDefaultSafely() {
         val d = AppSettings()
-        val back = SettingsCodec.decode(SettingsCodec.encode(d.copy(hapticAlerts = false, sessionActive = true, onboardingDismissed = true,
+        val back = SettingsCodec.decode(SettingsCodec.encode(d.copy(hapticAlerts = false,
             profiles = d.profiles.map { it.copy(voltageScale = 2f) })))
         assertEquals(false, back.hapticAlerts)
-        assertEquals(true, back.sessionActive)
-        assertEquals(true, back.onboardingDismissed)
         assertEquals(2f, back.profiles.first().voltageScale)
         val old = SettingsCodec.decode("""{"v":1}""")      // arquivo de versão anterior, sem os campos novos
-        assertEquals(true, old.hapticAlerts); assertEquals(false, old.sessionActive); assertEquals(1f, old.profiles.first().voltageScale)
+        assertEquals(true, old.hapticAlerts); assertEquals(1f, old.profiles.first().voltageScale)
     }
 
     @Test fun profilesLoadedFromDiskAreAlwaysSane() {
         val json = """{"profiles":[{"id":"x","name":"","model":"CUSTOM","fullVoltage":"NaN","emptyVoltage":9999,
             "maxSpeedKmh":-5,"voltageScale":0,"rotationSpeedKmh":0,"flashAbovePwm":7,"lowBatteryWarnPercent":1,"lowBatteryCriticalPercent":90}]}"""
-        val p = SettingsCodec.decode(json).profiles.single()
+        val p = SettingsCodec.decode(json).profiles.first { it.id == "x" }
         assertTrue(p.fullVoltage.isFinite() && p.emptyVoltage < p.fullVoltage)
         assertTrue(p.maxSpeedKmh >= 5f)
         assertTrue(p.voltageScale in 0.5f..4f)
@@ -112,6 +117,6 @@ class SettingsCodecTest {
             assertTrue(releaseSeconds.isFinite() && hysteresis.isFinite() && attackSeconds.isFinite() && batteryFilterSeconds.isFinite())
             assertNull(speedLimitKmh)
         }
-        assertTrue(s.profiles.single().maxSpeedKmh.isFinite() && s.profiles.single().flashAbovePwm.isFinite())
+        assertTrue(s.profiles.first { it.id == "a" }.let { it.maxSpeedKmh.isFinite() && it.flashAbovePwm.isFinite() })
     }
 }

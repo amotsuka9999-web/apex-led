@@ -28,6 +28,49 @@ class SafetyEngineTest {
     private fun SafetyEngine.step(t: Telemetry?, now: Long, cfg: SafetyConfig = pwmOnly, p: WheelProfile = profile) =
         update(t, now, p, cfg)
 
+    @Test fun restTransitionBetweenTwoColors() {
+        val cyan = Rgb(0, 210, 255); val purple = Rgb(170, 0, 255)
+        val f = FixedColorConfig(enabled = true, kind = RestKind.TWO_COLORS, color = cyan, color2 = purple, periodMs = 4000)
+        assertEquals(cyan, f.colorAt(0))
+        assertEquals(purple, f.colorAt(2000))
+        val cfg = pwmOnly.copy(fixedColor = f)
+        assertEquals(purple, SafetyEngine().step(tel(2000, pwm = 0.1f, speed = 1f), 2000, cfg).frame.color)
+    }
+
+    @Test fun standbyHasHysteresisAndYieldsToPwm() {
+        val cfg = pwmOnly.copy(fixedColor = FixedColorConfig(enabled = true, kind = RestKind.EFFECT, belowKmh = 5f))
+        val e = SafetyEngine()
+        assertTrue(e.step(tel(0, pwm = 0.1f, speed = 2f), 0, cfg).resting)
+        assertTrue(e.step(tel(100, pwm = 0.1f, speed = 6f), 100, cfg).resting)   // ainda dentro da histerese
+        assertFalse(e.step(tel(200, pwm = 0.1f, speed = 8f), 200, cfg).resting)  // saiu
+        assertFalse(e.step(tel(300, pwm = 0.1f, speed = 6f), 300, cfg).resting)  // só volta abaixo de 5
+        assertTrue(e.step(tel(400, pwm = 0.1f, speed = 4f), 400, cfg).resting)
+        assertFalse(SafetyEngine().step(tel(0, pwm = 0.85f, speed = 2f), 0, cfg).resting) // PWM alto: segurança manda
+    }
+
+    // ---- escala própria de velocidade (km/h) ---------------------------------------------
+
+    private val speedCfg = SafetyConfig(
+        mode = SafetyMode.SPEED, releaseSeconds = 0f, speedLimitKmh = 50f,
+        speedStops = listOf(ColorStop(0f, Rgb(0, 255, 0)), ColorStop(30f, Rgb(255, 255, 0)), ColorStop(45f, Rgb(255, 0, 0))),
+        speedFlashKmh = 45f,
+    )
+
+    @Test fun ownSpeedScaleUsesKmh() {
+        assertEquals(Rgb(255, 255, 0), SafetyEngine().step(tel(0, speed = 30f), 0, speedCfg).frame.color)
+        assertEquals(Rgb(0, 255, 0), SafetyEngine().step(tel(0, speed = 0f), 0, speedCfg).frame.color)
+        assertFalse(SafetyEngine().step(tel(0, speed = 40f), 0, speedCfg).flashing)
+    }
+
+    @Test fun ownSpeedScaleFlashesAtChosenSpeed() {
+        assertTrue(SafetyEngine().step(tel(0, speed = 46f), 0, speedCfg).flashing)
+    }
+
+    @Test fun ownSpeedScaleIgnoredInPwmMode() {
+        val out = SafetyEngine().step(tel(0, pwm = 0.30f, speed = 40f), 0, speedCfg.copy(mode = SafetyMode.PWM))
+        assertEquals(Rgb(0, 220, 60), out.frame.color)
+    }
+
     // ---- faixas de cor ----------------------------------------------------------------------
 
     @Test fun greenBelowSixtyPercent() {
@@ -433,5 +476,39 @@ class SafetyEngineTest {
         val out = SafetyEngine().step(tel(0, pwm = 0.6f), 0, p = custom)
         assertTrue(out.flashing)
         assertEquals(Rgb(255, 0, 255), out.frame.color)
+    }
+}
+
+/** Auditoria, achado 4: uma exceção no motor nunca pode congelar a fita na última cor. */
+class SafetyEngineFailSafeTest {
+    private val profile = WheelProfile.begodeA2()
+    private val cfg = SafetyConfig(mode = SafetyMode.PWM, releaseSeconds = 0f)
+    private fun tel(now: Long, pwm: Float = 0.3f) = Telemetry(now, 20f, pwm, 62f, 5f, 80f, 30f)
+
+    @Test fun exceptionBecomesAmberFaultFrameAndEngineKeepsWorking() {
+        val errors = ArrayList<Throwable>()
+        var calls = 0
+        val flaky = object : SafetyEngine() {
+            override fun update(telemetry: Telemetry?, nowMs: Long, profile: WheelProfile, config: SafetyConfig): SafetyOutput {
+                calls++
+                if (calls == 2) error("bug inesperado")
+                return super.update(telemetry, nowMs, profile, config)
+            }
+        }
+        assertEquals(Rgb(0, 220, 60), flaky.updateOrFault(tel(0), 0, profile, cfg).frame.color)
+        val bad = flaky.updateOrFault(tel(100), 100, profile, cfg) { errors += it }
+        assertEquals(SafetyStatus.INVALID_DATA, bad.status)
+        assertEquals(Rgb(255, 150, 0), bad.frame.color)
+        assertEquals(1, errors.size)
+        assertEquals(Rgb(0, 220, 60), flaky.updateOrFault(tel(200), 200, profile, cfg).frame.color)   // continua depois
+    }
+
+    @Test fun zeroOrTinyPeriodsInConfigNeverCrashTheEngine() {
+        val bad = cfg.copy(flashPeriodMs = 0, fault = FaultConfig(periodMs = 0), restPulse = RestPulseConfig(true, periodMs = 0),
+            brake = BrakeConfig(true, flashPeriodMs = 0))
+        val e = SafetyEngine()
+        e.update(tel(0, pwm = 0.95f), 0, profile, bad)
+        e.update(null, 100, profile, bad)
+        e.update(tel(200), 200, profile, bad)
     }
 }

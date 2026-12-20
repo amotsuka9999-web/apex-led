@@ -2,6 +2,7 @@ package apexled.safety
 
 import apexled.core.ColorScale
 import apexled.core.LedFrame
+import apexled.core.ColorStop
 import apexled.core.Rgb
 import apexled.core.Telemetry
 import apexled.core.WheelProfile
@@ -45,6 +46,8 @@ data class SafetyOutput(
     val braking: Boolean = false,
     /** Preenchido quando [status] não é NORMAL. */
     val faultReason: FaultReason? = null,
+    /** Em repouso (parado/devagar com folga): a fita mostra o "stand-by" escolhido. */
+    val resting: Boolean = false,
 )
 
 /**
@@ -74,7 +77,11 @@ open class SafetyEngine {
     fun reset() {
         smoothed = 0f; lastNowMs = -1; hadSignal = false; stepIndex = 0; levelIndex = 0
         flashLatched = false; batteryFiltered = null; prevSampleTs = -1; brakeUntilMs = Long.MIN_VALUE
+        resting = true
     }
+
+    /** Repouso com histerese: entra abaixo de belowKmh, sai acima de belowKmh + 2 km/h (ou ao subir o uso). */
+    private var resting = true
 
     open fun update(
         telemetry: Telemetry?,
@@ -126,9 +133,10 @@ open class SafetyEngine {
         var brightness = config.brightness.coerceIn(0, 255)
 
         // Cor fixa em baixa velocidade: só quando há folga.
-        if (config.fixedColor.enabled && telemetry.speedKmh < config.fixedColor.belowKmh && usage < ATTENTION_AT) {
-            color = config.fixedColor.color
-        }
+        val fc = config.fixedColor
+        resting = fc.enabled && usage < ATTENTION_AT &&
+            telemetry.speedKmh < fc.belowKmh + (if (resting) REST_HYSTERESIS_KMH else 0f)
+        if (resting) color = fc.colorAt(nowMs)
         // Pulso lento parado.
         if (config.restPulse.enabled && telemetry.speedKmh < config.restPulse.belowKmh && !flashOn) {
             val phase = 0.5f + 0.5f * sin((2.0 * PI * (nowMs % config.restPulse.periodMs.coerceAtLeast(MIN_PERIOD_MS)) / config.restPulse.periodMs.coerceAtLeast(MIN_PERIOD_MS)).toFloat())
@@ -138,7 +146,7 @@ open class SafetyEngine {
         var flashing = false
         if (flashOn) {
             // Alerta crítico: cor do topo da escala, piscando em cheio. Prevalece sobre tudo.
-            color = ColorScale.colorAt(profile.pwmStops, 1f, stepped = false)
+            color = ColorScale.colorAt(activeStops(profile, config), 1f, stepped = false)
             flashing = true
             if ((nowMs % config.flashPeriodMs.coerceAtLeast(MIN_PERIOD_MS)) >= config.flashPeriodMs.coerceAtLeast(MIN_PERIOD_MS) / 2) brightness = 0
         } else if (braking) {
@@ -146,7 +154,7 @@ open class SafetyEngine {
             if ((nowMs % config.brake.flashPeriodMs.coerceAtLeast(MIN_PERIOD_MS)) >= config.brake.flashPeriodMs.coerceAtLeast(MIN_PERIOD_MS) / 2) brightness = 0
         }
 
-        val bar = if (barMode) LedFrame.Bar(usage, profile.pwmStops) else null
+        val bar = if (barMode) LedFrame.Bar(usage, activeStops(profile, config)) else null
         return SafetyOutput(
             frame = LedFrame(color, brightness, bar),
             status = SafetyStatus.NORMAL,
@@ -156,7 +164,26 @@ open class SafetyEngine {
             limiting = raw.limiting,
             flashing = flashing,
             braking = braking && !flashing,
+            resting = resting && !flashing && !braking,
         )
+    }
+
+    /**
+     * Como [update], mas NUNCA lança: qualquer exceção inesperada vira o quadro de falha (âmbar) e é reportada em
+     * [onError]. Assim um bug não congela a fita na última cor (auditoria, achado 4).
+     */
+    fun updateOrFault(
+        telemetry: Telemetry?,
+        nowMs: Long,
+        profile: WheelProfile,
+        config: SafetyConfig,
+        onError: (Throwable) -> Unit = {},
+    ): SafetyOutput = try {
+        update(telemetry, nowMs, profile, config)
+    } catch (t: Throwable) {
+        runCatching { onError(t) }
+        runCatching { reset() }
+        fault(nowMs, config, SafetyStatus.INVALID_DATA, FaultReason.BAD_VALUES)
     }
 
     /** null = telemetria utilizável. */
@@ -201,10 +228,23 @@ open class SafetyEngine {
         return sane(pwm)
     }
 
+    private fun speedLimit(profile: WheelProfile, config: SafetyConfig): Float = config.speedLimitKmh
+        ?: profile.tiltbackSpeedKmh.takeIf { it > 0f }
+        ?: profile.maxSpeedKmh
+
+    /** Escala em km/h do modo Velocidade, se o piloto definiu uma. */
+    private fun ownSpeedScale(config: SafetyConfig): List<ColorStop>? =
+        config.speedStops?.takeIf { config.mode == SafetyMode.SPEED && it.size >= 2 }
+
+    /** Escala de cores em uso, sempre em fração do uso (0..1): a de km/h é dividida pelo limite. */
+    private fun activeStops(profile: WheelProfile, config: SafetyConfig): List<ColorStop> {
+        val own = ownSpeedScale(config) ?: return profile.pwmStops
+        val limit = speedLimit(profile, config).coerceAtLeast(1f)
+        return own.map { ColorStop(it.at / limit, it.color) }
+    }
+
     private fun speedUsage(t: Telemetry, profile: WheelProfile, config: SafetyConfig): Float {
-        val limit = config.speedLimitKmh
-            ?: profile.tiltbackSpeedKmh.takeIf { it > 0f }
-            ?: profile.maxSpeedKmh
+        val limit = speedLimit(profile, config)
         return if (limit > 0f) sane(t.speedKmh / limit) else 0f
     }
 
@@ -238,13 +278,13 @@ open class SafetyEngine {
     }
 
     private fun updateFlashLatch(usage: Float, profile: WheelProfile, config: SafetyConfig): Boolean {
-        val on = profile.flashAbovePwm
+        val on = ownSpeedScale(config)?.let { config.speedFlashKmh?.let { k -> k / speedLimit(profile, config) } ?: 1f } ?: profile.flashAbovePwm
         flashLatched = if (flashLatched) usage >= on - config.hysteresis else usage >= on
         return flashLatched
     }
 
     private fun pickColor(usage: Float, profile: WheelProfile, config: SafetyConfig): Rgb {
-        val stops = profile.pwmStops.sortedBy { it.at }
+        val stops = activeStops(profile, config).sortedBy { it.at }
         if (stops.isEmpty()) return Rgb.WHITE
         if (!config.stepped) return ColorScale.colorAt(stops, usage, stepped = false)
         val raw = stops.indexOfLast { it.at <= usage }.coerceAtLeast(0)
@@ -301,6 +341,7 @@ open class SafetyEngine {
     }
 
     private companion object {
+        const val REST_HYSTERESIS_KMH = 2f
         const val ATTENTION_AT = 0.60f
         const val MAX_PLAUSIBLE_SPEED_KMH = 400f
         const val MIN_PERIOD_MS = 50L

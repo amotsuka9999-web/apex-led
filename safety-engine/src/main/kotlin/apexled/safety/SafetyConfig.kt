@@ -1,5 +1,6 @@
 package apexled.safety
 
+import apexled.core.ColorStop
 import apexled.core.Rgb
 
 /** Como a cor de segurança é calculada. */
@@ -43,7 +44,7 @@ data class SafetyConfig(
     /** Sem amostra nova por este tempo → estado de falha. */
     val signalTimeoutMs: Long = 1500,
     val fault: FaultConfig = FaultConfig(),
-    /** Período do pisca de alerta crítico (ms). 400 = 2,5 Hz; com a taxa BLE de 10 Hz dá 2 quadros por fase. */
+    /** Período do pisca de alerta crítico (ms). 400 = 2,5 Hz; com a fita a 20 Hz dá 4 quadros por fase. */
     val flashPeriodMs: Long = 400,
     /** Inclui o fator de bateria baixa no modo Combinado. */
     val batteryFactor: Boolean = true,
@@ -54,7 +55,24 @@ data class SafetyConfig(
     val brake: BrakeConfig = BrakeConfig(),
     /** Trata tensão fora da faixa do perfil como dado inválido (estado de falha). */
     val checkVoltage: Boolean = true,
+    /**
+     * Escala própria do modo Velocidade, com [ColorStop.at] em km/h (ex.: 0 → verde, 30 → amarelo, 45 →
+     * vermelho). null = usa a escala do PWM como % do limite de velocidade.
+     */
+    val speedStops: List<ColorStop>? = null,
+    /** Modo Velocidade com escala própria: começa a piscar a partir desta velocidade (km/h). null = no limite. */
+    val speedFlashKmh: Float? = null,
 )
+
+object DefaultSpeedStops {
+    val stops = listOf(
+        ColorStop(0f, Rgb(0, 220, 60)),
+        ColorStop(25f, Rgb(0, 220, 60)),
+        ColorStop(32f, Rgb(255, 210, 0)),
+        ColorStop(40f, Rgb(255, 110, 0)),
+        ColorStop(47f, Rgb(255, 0, 0)),
+    )
+}
 
 data class FaultConfig(
     val style: FaultStyle = FaultStyle.PULSE,
@@ -70,12 +88,32 @@ data class RestPulseConfig(
     val minBrightnessFraction: Float = 0.35f,
 )
 
-/** Cor fixa abaixo de uma velocidade (só vale enquanto o uso estiver abaixo do "atenção"). */
+/**
+ * Cor de repouso: parado ou devagar (e enquanto a roda não conecta). Com [color2], a fita faz uma
+ * transição suave entre as duas cores (ex.: ciano ↔ roxo) a cada [periodMs].
+ */
+enum class RestKind(val label: String) { COLOR("Uma cor"), TWO_COLORS("Duas cores"), EFFECT("Efeito") }
+
 data class FixedColorConfig(
     val enabled: Boolean = false,
+    /** O que a fita faz em repouso (parado/devagar, ou sem roda conectada). */
+    val kind: RestKind = RestKind.COLOR,
+    /** Efeito da placa usado quando [kind] = EFFECT. */
+    val effectId: Int = 1,
+    val effectSpeed: Int = 5,
     val belowKmh: Float = 5f,
-    val color: Rgb = Rgb(0, 120, 255),
-)
+    val color: Rgb = Rgb(0, 210, 255),
+    val color2: Rgb? = null,
+    val periodMs: Long = 4000,
+) {
+    /** Cor neste instante (transição em seno entre as duas, ida e volta). */
+    fun colorAt(nowMs: Long): Rgb {
+        val b = color2?.takeIf { kind == RestKind.TWO_COLORS } ?: return color
+        val p = periodMs.coerceAtLeast(400)
+        val t = 0.5f - 0.5f * kotlin.math.cos((2.0 * kotlin.math.PI * (nowMs % p) / p).toFloat())
+        return Rgb.lerp(color, b, t)
+    }
+}
 
 /** Flash branco quando a regeneração é forte (frenagem). */
 data class BrakeConfig(

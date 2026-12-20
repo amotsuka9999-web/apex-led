@@ -36,6 +36,58 @@ O que foi encontrado numa auditoria de código e o que mudou por causa dela: [do
 
 Esse último caso **não tem solução só por software**: se o app morrer, ninguém atualiza a fita. Por isso o app avisa por vibração e por notificação, e por isso as luzes nunca devem ser a única fonte de informação.
 
+## Instalar no celular (jeito fácil)
+
+1. No celular Android, abra este link:
+   **https://github.com/amotsuka9999-web/apex-led/releases/latest/download/apex-led.apk**
+2. Quando o download terminar, toque no arquivo `apex-led.apk`.
+3. Se o Android pedir, permita "Instalar apps desconhecidos" para o navegador e toque em **Instalar**.
+4. Abra o **Apex LED**. Para atualizar depois, repita o passo 1: o app é atualizado sem perder as configurações.
+
+O link sempre aponta para o último build da `main` (ou de uma branch `claude/*`). Não precisa de login no GitHub.
+
+## Relógio (Galaxy Watch / Wear OS)
+
+O app do relógio é um controle remoto do app do celular. Ele tem 4 páginas, que você passa deslizando:
+1. **Modo seguro:** liga/desliga e mostra velocidade, PWM e bateria, com a cor da fita em volta. Vibra quando a margem se esgota.
+2. **Setas:** esquerda, direita e pisca-alerta (toque de novo para desligar).
+3. **Cores fixas:** 8 cores e OFF.
+4. **Modos:** 6 efeitos prontos.
+
+**Bloco (tile):** na tela inicial do relógio, deslize até o fim, toque em **+** e escolha **Apex LED**. Ele liga o modo seguro e as setas sem abrir o app.
+
+Escolher uma cor ou um modo pausa a segurança; ligue o modo seguro de novo na página 1.
+
+**Instalar** (o relógio precisa do app do celular instalado, na mesma versão):
+1. No relógio, abra **Configurações → Sobre o relógio → Software** e toque 5 vezes em **Versão do software** para liberar as Opções do desenvolvedor.
+2. Em **Configurações → Opções do desenvolvedor**, ative **Depuração ADB** e **Depuração por Wi-Fi** (celular e relógio na mesma rede Wi-Fi).
+3. No celular, baixe o APK do relógio: **https://github.com/amotsuka9999-web/apex-led/releases/latest/download/apex-led-relogio.apk**
+4. Instale no relógio com um app de instalação por ADB no celular (por exemplo, *Wear Installer 2* ou *Bugjaeger*): toque em **Parear novo dispositivo** no relógio, digite o código no app do celular e escolha o `apex-led-relogio.apk`.
+
+## Recursos
+
+- **Grupo de até 10 fitas**, cada uma configurada separadamente (aba Início → Fitas → toque na fita):
+  - **Onde está:** Geral, Esquerda, Direita, Capacete ou Na roda (gira).
+  - **O que mostra:** Segurança (cor pelo PWM/velocidade; com a segurança desligada, segue as abas Cor e Efeitos), Cor fixa, Efeito ou Desligada.
+  - **Luz de freio** (vermelho forte ao frear) e **Pisca nas setas**, por fita.
+  - Setas piscam nas fitas do lado e nas "Geral"; o pisca-alerta acende todas.
+- **Segurança:** modos PWM, Velocidade (com escala própria em km/h, opcional), Combinado.
+- **Brilho dia/noite** pelo horário (segurança e setas).
+- **Alertas de voz:** PWM, bateria da roda, sinal perdido e bateria do celular baixa.
+- **Passeios em CSV** (aba Config) e **backup/restauração** das configurações.
+- **Modo técnico** (aba Config): mostra simulador, fita simulada, ponte WheelLog, diagnóstico e o modo Barra.
+
+Publicação na Play Store: veja `docs/play-store.md`. O guia `docs/captura-ble.md` ficou como referência (só é necessário para descobrir comandos novos da placa).
+
+## Rodas suportadas
+
+Conexão direta por BLE, com o protocolo detectado sozinho (perfil "Automático") ou escolhido no perfil:
+- **Begode/Gotway** e **Leaperkim/Veteran** (Sherman, Abrams, Patton, Lynx, Oryx), **Nosfet** (Apex, Aero, Aeon)
+- **Kingsong** (pede o nome à roda para saber o pack)
+- **Inmotion V5/V8/V10** (senha padrão 000000; PWM estimado) e **Inmotion V9/V11/V11y/V12/V12S/V13/V14**
+
+Os formatos vêm do WheelLog e foram testados com frames reais dos testes dele, mas **nenhuma roda foi conectada de verdade por este projeto ainda**. Teste parado antes de andar.
+
 ## Como compilar e instalar
 
 Requisitos: JDK 21 e Android SDK (plataforma 35). Crie `local.properties` com `sdk.dir=/caminho/do/sdk` (ou defina `ANDROID_HOME`).

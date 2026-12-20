@@ -1,5 +1,9 @@
 package apexled.app.ui.screens
 
+import apexled.app.ui.components.EffectPickDialog
+import apexled.safety.RestKind
+import androidx.compose.material3.TextButton
+import apexled.app.ui.components.PresetRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +47,7 @@ import apexled.core.DefaultStops
 import apexled.core.PwmCalibration
 import apexled.core.Rgb
 import apexled.core.WheelModel
+import apexled.core.WheelProtocol
 import apexled.core.WheelProfile
 import apexled.safety.FaultStyle
 import apexled.safety.SafetyConfig
@@ -108,7 +113,8 @@ fun SafetyScreen(graph: AppGraph) {
 
         // ---- modo -------------------------------------------------------------------------
         SectionCard("Modo") {
-            ChipRow(SafetyMode.entries, cfg.mode, { it.label }, { m -> upd { it.copy(mode = m) } })
+            val modes = SafetyMode.entries.filter { it != SafetyMode.BAR || settings.technicalMode || cfg.mode == SafetyMode.BAR }
+            ChipRow(modes, cfg.mode, { it.label }, { m -> upd { it.copy(mode = m) } })
             Text(
                 when (cfg.mode) {
                     SafetyMode.PWM -> "Cor por faixa de PWM: verde até 60%, depois amarelo, laranja, vermelho e vermelho piscando acima de ${(profile.flashAbovePwm * 100).toInt()}%."
@@ -125,14 +131,105 @@ fun SafetyScreen(graph: AppGraph) {
                     { v -> upd { it.copy(speedLimitKmh = v) } }, String.format(Locale.US, "%.0f km/h", limit),
                     hint = "A cor chega ao vermelho piscando perto deste valor.")
             }
+            if (cfg.mode == SafetyMode.SPEED) {
+                SwitchRow("Escala própria em km/h", cfg.speedStops != null,
+                    { v -> upd { it.copy(speedStops = if (v) apexled.safety.DefaultSpeedStops.stops else null, speedFlashKmh = if (v) it.speedFlashKmh else null) } },
+                    hint = "Desligado: usa as faixas do PWM como % do limite. Ligado: você escolhe a cor em cada velocidade.")
+                cfg.speedStops?.let { stops ->
+                    val maxKmh = (profile.maxSpeedKmh * 1.2f).coerceAtLeast(30f)
+                    val kmh: (Float) -> String = { String.format(Locale.US, "%.0f km/h", it) }
+                    SafetyMeter(stops.map { ColorStop(it.at / maxKmh, it.color) }, null)
+                    stops.sortedBy { it.at }.forEachIndexed { i, stop ->
+                        StopRow(stop,
+                            onChange = { n -> upd { c -> c.copy(speedStops = c.speedStops!!.sortedBy { it.at }.toMutableList().also { it[i] = n }) } },
+                            onDelete = if (stops.size > 2) ({ upd { c -> c.copy(speedStops = c.speedStops!!.sortedBy { it.at }.filterIndexed { j, _ -> j != i }) } }) else null,
+                            range = 0f..maxKmh, format = kmh)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BigButton("Adicionar faixa", { upd { c -> c.copy(speedStops = c.speedStops!! + ColorStop(maxKmh * 0.8f, Rgb(255, 0, 0))) } }, Modifier.weight(1f), primary = false)
+                        BigButton("Restaurar padrão", { upd { c -> c.copy(speedStops = apexled.safety.DefaultSpeedStops.stops) } }, Modifier.weight(1f), primary = false)
+                    }
+                    val flash = cfg.speedFlashKmh ?: (cfg.speedLimitKmh ?: (profile.tiltbackSpeedKmh.takeIf { it > 0f } ?: profile.maxSpeedKmh))
+                    LabeledSlider("Pisca rápido a partir de", flash, 10f..maxKmh, { v -> upd { it.copy(speedFlashKmh = v) } }, kmh(flash))
+                }
+            }
             if (cfg.mode == SafetyMode.COMBINED) SwitchRow("Considerar bateria baixa", cfg.batteryFactor, { v -> upd { it.copy(batteryFactor = v) } })
+        }
+
+        // ---- stand-by --------------------------------------------------------------------
+        SectionCard("Stand-by (roda parada)", "Parado, devagar ou sem roda conectada, a fita fica no modo que você escolher. Ao rodar, entra a segurança.") {
+            val fc = cfg.fixedColor
+            fun updR(f: (apexled.safety.FixedColorConfig) -> apexled.safety.FixedColorConfig) = upd { it.copy(fixedColor = f(it.fixedColor)) }
+            SwitchRow("Usar stand-by", fc.enabled, { v -> updR { it.copy(enabled = v) } })
+            if (fc.enabled) {
+                ChipRow(RestKind.entries, fc.kind, { it.label }, { k ->
+                    updR { it.copy(kind = k, color2 = if (k == RestKind.TWO_COLORS) (it.color2 ?: Rgb(170, 0, 255)) else it.color2) }
+                })
+                var pick by remember { mutableStateOf(0) }
+                var pickFx by remember { mutableStateOf(false) }
+                when (fc.kind) {
+                    RestKind.COLOR -> {
+                        PresetRow(fc.color) { c -> updR { it.copy(color = c) } }
+                        TextButton({ pick = 1 }) { Text("Outra cor…") }
+                    }
+                    RestKind.TWO_COLORS -> {
+                        Text("Cor 1", style = MaterialTheme.typography.labelLarge)
+                        PresetRow(fc.color) { c -> updR { it.copy(color = c) } }
+                        TextButton({ pick = 1 }) { Text("Outra cor…") }
+                        Text("Cor 2", style = MaterialTheme.typography.labelLarge)
+                        PresetRow(fc.color2) { c -> updR { it.copy(color2 = c) } }
+                        TextButton({ pick = 2 }) { Text("Outra cor…") }
+                        LabeledSlider("Tempo da transição", fc.periodMs / 1000f, 1f..15f, { v -> updR { it.copy(periodMs = (v * 1000).toLong()) } },
+                            String.format(Locale.US, "%.0f s", fc.periodMs / 1000f))
+                    }
+                    RestKind.EFFECT -> {
+                        val fx = apexled.led.Sp621eEffects.all.firstOrNull { it.id == fc.effectId }
+                        BigButton(fx?.name ?: "Escolher efeito", { pickFx = true }, Modifier.fillMaxWidth(), primary = false)
+                        LabeledSlider("Velocidade do efeito", fc.effectSpeed.toFloat(), 1f..10f, { v -> updR { it.copy(effectSpeed = v.toInt()) } }, "${fc.effectSpeed}")
+                    }
+                }
+                LabeledSlider("Stand-by abaixo de", fc.belowKmh, 1f..20f, { v -> updR { it.copy(belowKmh = v) } },
+                    String.format(Locale.US, "%.0f km/h", fc.belowKmh), hint = "Volta ao stand-by ao reduzir; sai 2 km/h acima disso. Se o PWM chegar na atenção, a segurança manda.")
+                if (pick != 0) ColorPickDialog(if (pick == 1) fc.color else fc.color2 ?: fc.color, { c ->
+                    updR { if (pick == 1) it.copy(color = c) else it.copy(color2 = c) }; pick = 0
+                }, { pick = 0 })
+                if (pickFx) EffectPickDialog(fc.effectId, { id -> updR { it.copy(effectId = id) }; pickFx = false }, { pickFx = false })
+            }
+        }
+
+        // ---- brilho dia/noite e voz ---------------------------------------------------------
+        SectionCard("Brilho dia/noite", "Vale para a segurança e as setas (as cores manuais ficam como você escolheu).") {
+            val dn = settings.dayNight
+            fun updDn(f: (apexled.app.data.DayNightConfig) -> apexled.app.data.DayNightConfig) = graph.update { it.copy(dayNight = f(it.dayNight)) }
+            SwitchRow("Brilho automático pelo horário", dn.enabled, { v -> updDn { it.copy(enabled = v) } })
+            if (dn.enabled) {
+                LabeledSlider("Dia começa às", dn.dayStartsHour.toFloat(), 0f..23f, { v -> updDn { it.copy(dayStartsHour = v.toInt()) } }, "${dn.dayStartsHour}h")
+                LabeledSlider("Noite começa às", dn.nightStartsHour.toFloat(), 0f..23f, { v -> updDn { it.copy(nightStartsHour = v.toInt()) } }, "${dn.nightStartsHour}h")
+                LabeledSlider("Brilho de dia", dn.dayLevel, 0.05f..1f, { v -> updDn { it.copy(dayLevel = v) } }, String.format(Locale.US, "%.0f%%", dn.dayLevel * 100))
+                LabeledSlider("Brilho de noite", dn.nightLevel, 0.05f..1f, { v -> updDn { it.copy(nightLevel = v) } }, String.format(Locale.US, "%.0f%%", dn.nightLevel * 100),
+                    hint = "À noite a fita forte ofusca você e quem vem atrás.")
+            }
+        }
+
+        SectionCard("Alertas de voz", "Saem no fone Bluetooth, se estiver conectado ao celular.") {
+            val vc = settings.voice
+            fun updV(f: (apexled.app.data.VoiceConfig) -> apexled.app.data.VoiceConfig) = graph.update { it.copy(voice = f(it.voice)) }
+            SwitchRow("Falar os avisos", vc.enabled, { v -> updV { it.copy(enabled = v) } },
+                hint = "PWM em ${vc.pwmSteps.joinToString(", ") { "${(it * 100).toInt()}%" }}; bateria da roda em ${vc.batterySteps.joinToString(", ") { "$it%" }}.")
+            if (vc.enabled) {
+                SwitchRow("Avisar sinal da roda perdido", vc.signalLost, { v -> updV { it.copy(signalLost = v) } })
+                LabeledSlider("Avisar bateria do celular abaixo de", vc.phoneBatteryBelow.toFloat(), 0f..50f, { v -> updV { it.copy(phoneBatteryBelow = v.toInt()) } },
+                    if (vc.phoneBatteryBelow == 0) "desligado" else "${vc.phoneBatteryBelow}%", hint = "Se o celular desligar, as luzes de segurança param.")
+                LabeledSlider("Seta desliga sozinha em", settings.turnSignalSeconds.toFloat(), 2f..60f,
+                    { v -> graph.update { it.copy(turnSignalSeconds = v.toInt()) } }, "${settings.turnSignalSeconds} s")
+            }
         }
 
         // ---- perfil -----------------------------------------------------------------------
         SectionCard("Perfil da roda", "Valores iniciais são palpites — ajuste para a sua roda.") {
             ChipRow(settings.profiles, profile, { it.name }, { p -> graph.update { it.copy(activeProfileId = p.id) } })
             SwitchRow("Detectar pelo modelo informado pela roda", settings.autoDetectProfile, { v -> graph.update { it.copy(autoDetectProfile = v) } },
-                hint = "Só o protocolo Veteran/Nosfet informa o modelo.")
+                hint = "Leaperkim/Nosfet, Kingsong e Inmotion informam o modelo.")
             BigButton(if (editProfile) "Fechar edição" else "Editar perfil", { editProfile = !editProfile }, Modifier.fillMaxWidth(), primary = false)
             if (editProfile) ProfileEditor(profile, ::updProfile, graph)
         }
@@ -162,7 +259,7 @@ fun SafetyScreen(graph: AppGraph) {
             LabeledSlider("Brilho da segurança", cfg.brightness.toFloat(), 20f..255f, { v -> upd { it.copy(brightness = v.toInt()) } },
                 "${cfg.brightness * 100 / 255} %")
             LabeledSlider("Pisca: período", cfg.flashPeriodMs.toFloat(), 200f..1000f, { v -> upd { it.copy(flashPeriodMs = v.toLong()) } },
-                "${cfg.flashPeriodMs} ms", hint = "A fita é atualizada no máximo a 10 Hz (a cada 100 ms).")
+                "${cfg.flashPeriodMs} ms", hint = "A fita é atualizada até 20 vezes por segundo (a cada 50 ms).")
             LabeledSlider("Tempo sem dados → falha", cfg.signalTimeoutMs.toFloat(), 500f..5000f, { v -> upd { it.copy(signalTimeoutMs = v.toLong()) } },
                 String.format(Locale.US, "%.1f s", cfg.signalTimeoutMs / 1000f))
         }
@@ -179,18 +276,6 @@ fun SafetyScreen(graph: AppGraph) {
 
         SectionCard("Extras") {
             SwitchRow("Pulso lento quando parado", cfg.restPulse.enabled, { v -> upd { it.copy(restPulse = it.restPulse.copy(enabled = v)) } })
-            SwitchRow("Cor fixa em baixa velocidade", cfg.fixedColor.enabled, { v -> upd { it.copy(fixedColor = it.fixedColor.copy(enabled = v)) } },
-                hint = "Só vale enquanto houver folga (uso abaixo de 60%).")
-            if (cfg.fixedColor.enabled) {
-                LabeledSlider("Abaixo de", cfg.fixedColor.belowKmh, 1f..20f, { v -> upd { it.copy(fixedColor = it.fixedColor.copy(belowKmh = v)) } },
-                    String.format(Locale.US, "%.0f km/h", cfg.fixedColor.belowKmh))
-                var pick by remember { mutableStateOf(false) }
-                Row(Modifier.fillMaxWidth().clickable { pick = true }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(36.dp).clip(CircleShape).background(cfg.fixedColor.color.toColor()))
-                    Text("Cor fixa", style = MaterialTheme.typography.bodyLarge)
-                }
-                if (pick) ColorPickDialog(cfg.fixedColor.color, { c -> upd { it.copy(fixedColor = it.fixedColor.copy(color = c)) }; pick = false }, { pick = false })
-            }
             SwitchRow("Flash de freio (regeneração forte)", cfg.brake.enabled, { v -> upd { it.copy(brake = it.brake.copy(enabled = v)) } },
                 hint = "Detecta por desaceleração ou corrente negativa. Em Gotway/Veteran a corrente de bateria é estimada: prefira testar.")
         }
@@ -205,12 +290,16 @@ fun SafetyScreen(graph: AppGraph) {
 }
 
 @Composable
-private fun StopRow(stop: ColorStop, onChange: (ColorStop) -> Unit, onDelete: (() -> Unit)?) {
+private fun StopRow(
+    stop: ColorStop, onChange: (ColorStop) -> Unit, onDelete: (() -> Unit)?,
+    range: ClosedFloatingPointRange<Float> = 0f..1f,
+    format: (Float) -> String = { String.format(Locale.US, "%.0f%%", it * 100) },
+) {
     var pick by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(stop.color.toColor()).clickable { pick = true })
         Column(Modifier.weight(1f)) {
-            LabeledSlider("Em", stop.at, 0f..1f, { onChange(stop.copy(at = it)) }, String.format(Locale.US, "%.0f%%", stop.at * 100))
+            LabeledSlider("Em", stop.at, range, { onChange(stop.copy(at = it)) }, format(stop.at))
         }
         if (onDelete != null) BigButton("✕", onDelete, Modifier.size(56.dp), primary = false)
     }
@@ -225,6 +314,10 @@ private fun ProfileEditor(profile: WheelProfile, update: ((WheelProfile) -> Whee
             Text("Corrija antes de rodar (o app usa valores seguros no lugar):", style = MaterialTheme.typography.titleMedium, color = BadRed)
             issues.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium, color = BadRed) }
         }
+        Text("Protocolo da roda", style = MaterialTheme.typography.titleMedium)
+        ChipRow(WheelProtocol.entries, profile.protocol, { it.label }, { pr -> update { it.copy(protocol = pr) } })
+        Text("Reconecte a roda depois de trocar. \"Automático\" reconhece Begode, Leaperkim/Nosfet, Kingsong e Inmotion.",
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Velocidade", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NumberField("Máxima", profile.maxSpeedKmh, { v -> update { it.copy(maxSpeedKmh = v) } }, Modifier.weight(1f), 0, "km/h", 5f..300f)
@@ -237,8 +330,8 @@ private fun ProfileEditor(profile: WheelProfile, update: ((WheelProfile) -> Whee
         }
         NumberField("Nominal", profile.nominalVoltage, { v -> update { it.copy(nominalVoltage = v) } }, Modifier.fillMaxWidth(), 1, "V", 10f..500f)
         NumberField("Escala da tensão lida", profile.voltageScale, { v -> update { it.copy(voltageScale = v) } }, Modifier.fillMaxWidth(), 2, null, 0.5f..4f)
-        Text("Use 1,00 se a tensão mostrada no app bate com a da roda. Algumas Begode enviam uma fração da tensão (ex.: 2,00 dobra o valor). " +
-            "Mude e reconecte a roda para valer. Tensão fora da faixa do perfil põe a fita em falha em vez de mostrar verde.",
+        Text("1,00 = automático: o app escala a tensão pelo tamanho do pack do perfil (como o WheelLog). Só mude se a tensão mostrada no app " +
+            "for diferente da da roda (ex.: 2,00 dobra o valor). Reconecte a roda depois. Tensão fora da faixa do perfil põe a fita em falha em vez de mostrar verde.",
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             NumberField("Aviso abaixo de", profile.lowBatteryWarnPercent, { v -> update { it.copy(lowBatteryWarnPercent = v) } }, Modifier.weight(1f), 0, "%", 5f..60f)
@@ -267,8 +360,7 @@ private fun ProfileEditor(profile: WheelProfile, update: ((WheelProfile) -> Whee
             }, Modifier.weight(1f), primary = false)
         }
         if (profile.model != WheelModel.CUSTOM) BigButton("Restaurar valores iniciais", {
-            val def = if (profile.model == WheelModel.NOSFET_APEX) WheelProfile.nosfetApex() else WheelProfile.begodeA2()
-            update { def }
+            update { WheelProfile.forModel(profile.model) }
         }, Modifier.fillMaxWidth(), primary = false)
     }
 }
