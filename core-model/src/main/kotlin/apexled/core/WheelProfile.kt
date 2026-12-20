@@ -55,7 +55,50 @@ data class WheelProfile(
     val lowBatteryWarnPercent: Float = 25f,
     /** Bateria (%) em que o fator de bateria chega a 100% de uso. */
     val lowBatteryCriticalPercent: Float = 8f,
+    /**
+     * Multiplicador da tensão lida da roda (algumas Begode enviam metade/fração da tensão real, como a opção de
+     * tensão do WheelLog). 1,0 = tensão já correta. Usado pelo decoder Gotway.
+     */
+    val voltageScale: Float = 1f,
 ) {
+    /**
+     * Tensão dentro de uma faixa que faz sentido para este perfil (0,75 × vazia … 1,25 × cheia). Fora disso a leitura
+     * é tratada como inválida (escala errada, perfil de outra roda, dado corrompido) em vez de virar "tudo bem".
+     */
+    fun voltagePlausible(v: Float): Boolean =
+        v.isFinite() && v > 0f && v >= emptyVoltage * 0.75f && v <= fullVoltage * 1.25f
+
+    /** Devolve uma cópia com todos os campos finitos e dentro de faixas seguras (nunca lança). */
+    fun sanitized(): WheelProfile {
+        fun Float.ok(d: Float, lo: Float, hi: Float) = if (isFinite()) coerceIn(lo, hi) else d
+        val full = fullVoltage.ok(67.2f, 10f, 500f)
+        var empty = emptyVoltage.ok(full * 0.8f, 5f, 500f)
+        if (empty >= full) empty = full * 0.8f
+        val warn = lowBatteryWarnPercent.ok(25f, 5f, 60f)
+        val crit = lowBatteryCriticalPercent.ok(8f, 1f, 59f).coerceAtMost(warn - 1f)
+        val cal = PwmCalibration(
+            pwmCalibration.rotationSpeedKmh.ok(50f, 5f, 300f),
+            pwmCalibration.rotationVoltage.ok(84f, 10f, 500f),
+            pwmCalibration.powerFactor.ok(0.9f, 0.3f, 1.5f),
+        )
+        val cleanStops = pwmStops.filter { it.at.isFinite() }.map { it.copy(at = it.at.coerceIn(0f, 1f)) }
+        return copy(
+            name = name.ifBlank { "Roda" }.take(40),
+            maxSpeedKmh = maxSpeedKmh.ok(45f, 5f, 300f),
+            tiltbackSpeedKmh = tiltbackSpeedKmh.ok(0f, 0f, 300f),
+            nominalVoltage = nominalVoltage.ok(full * 0.88f, 10f, 500f),
+            fullVoltage = full,
+            emptyVoltage = empty,
+            batteryCurve = batteryCurve.filter { it.voltage.isFinite() && it.percent.isFinite() },
+            pwmCalibration = cal,
+            pwmStops = if (cleanStops.size >= 2) cleanStops else DefaultStops.pwm,
+            flashAbovePwm = flashAbovePwm.ok(0.9f, 0.3f, 1f),
+            lowBatteryWarnPercent = warn,
+            lowBatteryCriticalPercent = crit,
+            voltageScale = voltageScale.ok(1f, 0.5f, 4f),
+        )
+    }
+
     fun batteryPercentFor(voltage: Float): Float {
         val curve = batteryCurve.sortedBy { it.voltage }
         if (curve.size >= 2) {

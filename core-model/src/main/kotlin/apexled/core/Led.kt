@@ -109,3 +109,19 @@ interface LedController {
     /** Aplica um quadro do motor de segurança (cor sólida + brilho, ou barra). */
     fun applyFrame(frame: LedFrame)
 }
+
+/**
+ * Reaplica um estado "manual" da fita (cor ou efeito + parâmetros). Usado ao devolver a fita ao usuário depois que
+ * a segurança a controlava, e ao trocar de controlador.
+ */
+fun LedController.restore(s: LedState) {
+    send(LedCommand.Power(s.power))
+    if (s.effectId == LedState.EFFECT_SOLID) {
+        send(LedCommand.Solid(s.color, s.brightness))
+    } else {
+        send(LedCommand.Effect(s.effectId))
+        send(LedCommand.EffectSpeed(s.effectSpeed))
+        send(LedCommand.EffectLength(s.effectLength))
+        send(LedCommand.Brightness(s.brightness))
+    }
+}

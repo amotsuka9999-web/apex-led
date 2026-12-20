@@ -40,8 +40,10 @@ class VeteranDecoder(private val config: VeteranConfig = VeteranConfig()) : Whee
     var protocolVersion: Int = 0
         private set
 
+    @Synchronized
     override fun reset() { buffer.clear(); usingCrc = false; model = null; protocolVersion = 0 }
 
+    @Synchronized
     override fun feed(bytes: ByteArray, nowMs: Long): List<Telemetry> {
         // Frame cortado há muito tempo não será completado: descarta (o WheelLog faz o mesmo após 100 ms).
         if (buffer.isNotEmpty() && nowMs - lastChunkMs > GAP_RESET_MS) buffer.clear()
@@ -60,7 +62,7 @@ class VeteranDecoder(private val config: VeteranConfig = VeteranConfig()) : Whee
             if (buffer.size < 4) break
             val len = buffer[3].toInt() and 0xFF
             val total = len + 4
-            if (len < MIN_LEN) { buffer.dropFirst(1); continue }
+            if (len < MIN_LEN || len > MAX_LEN) { buffer.dropFirst(1); continue }
             if (buffer.size < total) break
             val frame = ByteArray(total) { buffer[it] }
             if (valid(frame, len)) {
@@ -130,6 +132,8 @@ class VeteranDecoder(private val config: VeteranConfig = VeteranConfig()) : Whee
     companion object {
         private const val MAX_BUFFER = 1024
         private const val MIN_LEN = 32
+        /** Maior frame conhecido tem ~87 bytes; acima disso é cabeçalho falso no meio de ruído. */
+        private const val MAX_LEN = 160
         private const val GAP_RESET_MS = 250L
 
         fun modelName(ver: Int): String = when (ver) {

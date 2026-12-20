@@ -69,7 +69,7 @@ class SafetyEngineTest {
 
     @Test fun usesEstimatedPwmWhenWheelDoesNotReportIt() {
         // 40,5 km/h a 84 V com calibração 50 km/h@84 V, fator 0,9 → 45 km/h = 100% → 0,9 de uso
-        val p = profile.copy(pwmCalibration = PwmCalibration(50f, 84f, 0.9f))
+        val p = profile.copy(pwmCalibration = PwmCalibration(50f, 84f, 0.9f), fullVoltage = 84f, emptyVoltage = 66f)
         val out = SafetyEngine().step(tel(0, pwm = null, speed = 40.5f, voltage = 84f), 0, p = p)
         assertEquals(0.9f, out.usage, 1e-3f)
     }
@@ -318,15 +318,99 @@ class SafetyEngineTest {
 
     // ---- bordas -----------------------------------------------------------------------------
 
-    @Test fun outOfRangeAndInvalidValuesAreClamped() {
+    @Test fun outOfRangePwmIsClampedNotRejected() {
         assertEquals(1f, SafetyEngine().step(tel(0, pwm = 3.5f), 0).usage)
+        assertTrue(SafetyEngine().step(tel(0, pwm = 3.5f), 0).flashing)   // PWM absurdamente alto: alerta máximo, não falha
         assertEquals(0f, SafetyEngine().step(tel(0, pwm = -0.4f), 0).usage)
-        assertEquals(0f, SafetyEngine().step(tel(0, pwm = Float.NaN), 0).usage)
     }
 
-    @Test fun zeroVoltageWithoutPwmDoesNotCrash() {
-        val out = SafetyEngine().step(tel(0, pwm = null, voltage = 0f, speed = 0f), 0)
-        assertEquals(0f, out.usage)
+    // ---- dados inválidos NUNCA viram verde (auditoria, achado 1) ----------------------------------
+
+    private fun assertFault(out: SafetyOutput, reason: FaultReason) {
+        assertEquals(SafetyStatus.INVALID_DATA, out.status, "deveria ser falha, veio ${out.frame.color}")
+        assertEquals(reason, out.faultReason)
+        assertNotEquals(Rgb(0, 220, 60), out.frame.color)
+        assertEquals(Rgb(255, 150, 0), out.frame.color)
+        assertEquals(0f, out.margin)
+    }
+
+    @Test fun nanPwmIsAFaultNotGreen() {
+        assertFault(SafetyEngine().step(tel(0, pwm = Float.NaN), 0), FaultReason.PWM_UNKNOWN)
+    }
+
+    @Test fun unknownPwmWithUnusableCalibrationIsAFault() {
+        val noCal = profile.copy(pwmCalibration = PwmCalibration(0f, 84f, 0.9f))   // denominador 0 → estimativa impossível
+        assertFault(SafetyEngine().step(tel(0, pwm = null), 0, p = noCal), FaultReason.PWM_UNKNOWN)
+    }
+
+    @Test fun zeroVoltageIsAFault() {
+        assertFault(SafetyEngine().step(tel(0, pwm = null, voltage = 0f, speed = 0f), 0), FaultReason.VOLTAGE_IMPLAUSIBLE)
+        assertFault(SafetyEngine().step(tel(0, pwm = 0.1f, voltage = 0f), 0), FaultReason.VOLTAGE_IMPLAUSIBLE)
+    }
+
+    @Test fun halfVoltageFromWrongScaleIsAFault() {
+        assertFault(SafetyEngine().step(tel(0, pwm = 0.2f, voltage = 31f), 0), FaultReason.VOLTAGE_IMPLAUSIBLE)
+    }
+
+    @Test fun voltageCheckCanBeDisabledForCustomWheels() {
+        val cfg = pwmOnly.copy(checkVoltage = false)
+        val out = SafetyEngine().step(tel(0, pwm = 0.2f, voltage = 31f), 0, cfg)
+        assertEquals(SafetyStatus.NORMAL, out.status)
+    }
+
+    @Test fun nonFiniteOrNegativeSpeedIsAFault() {
+        assertFault(SafetyEngine().step(tel(0, speed = Float.NaN), 0), FaultReason.BAD_VALUES)
+        assertFault(SafetyEngine().step(tel(0, speed = Float.POSITIVE_INFINITY), 0), FaultReason.BAD_VALUES)
+        assertFault(SafetyEngine().step(tel(0, speed = -3f), 0), FaultReason.BAD_VALUES)
+        assertFault(SafetyEngine().step(tel(0, speed = 1000f), 0), FaultReason.BAD_VALUES)
+    }
+
+    @Test fun nonFiniteVoltageIsAFault() {
+        assertFault(SafetyEngine().step(tel(0, voltage = Float.NaN), 0), FaultReason.BAD_VALUES)
+    }
+
+    @Test fun speedModeDoesNotNeedPwm() {
+        val cfg = SafetyConfig(mode = SafetyMode.SPEED, speedLimitKmh = 40f, releaseSeconds = 0f)
+        val out = SafetyEngine().step(tel(0, pwm = Float.NaN, speed = 20f), 0, cfg)
+        assertEquals(SafetyStatus.NORMAL, out.status)
+        assertEquals(0.5f, out.usage, 1e-4f)
+    }
+
+    @Test fun combinedModeFaultsWhenPwmIsUnknownEvenIfSpeedLooksFine() {
+        val cfg = SafetyConfig(mode = SafetyMode.COMBINED, releaseSeconds = 0f)
+        assertFault(SafetyEngine().step(tel(0, pwm = Float.NaN, speed = 5f), 0, cfg), FaultReason.PWM_UNKNOWN)
+    }
+
+    @Test fun recoveryAfterInvalidDataDoesNotInheritOldValue() {
+        val cfg = pwmOnly.copy(releaseSeconds = 10f)
+        val e = SafetyEngine()
+        e.step(tel(0, pwm = 0.95f), 0, cfg)
+        assertEquals(SafetyStatus.INVALID_DATA, e.step(tel(100, pwm = Float.NaN), 100, cfg).status)
+        val out = e.step(tel(200, pwm = 0.2f), 200, cfg)
+        assertEquals(0.2f, out.usage, 1e-4f)
+    }
+
+    @Test fun faultCarriesReasonForTheUi() {
+        assertEquals(FaultReason.NO_DATA, SafetyEngine().step(null, 0).faultReason)
+        assertEquals(FaultReason.STALE, SafetyEngine().step(tel(0), 5000).faultReason)
+        assertEquals(null, SafetyEngine().step(tel(0), 0).faultReason)
+    }
+
+    @Test fun randomizedInputsNeverProduceGreenWhenDataIsInvalid() {
+        val rnd = java.util.Random(7)
+        val weird = floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, -1f, 0f, 1e9f, -1e9f, 0.5f)
+        var now = 0L
+        val e = SafetyEngine()
+        repeat(5000) {
+            now += 100
+            val t = Telemetry(now, weird[rnd.nextInt(weird.size)], weird[rnd.nextInt(weird.size)].takeIf { rnd.nextBoolean() },
+                weird[rnd.nextInt(weird.size)], null, null, null)
+            val out = e.step(t, now, SafetyConfig(releaseSeconds = 0f))
+            val usable = t.speedKmh.isFinite() && t.speedKmh in 0f..400f && profile.voltagePlausible(t.voltage) &&
+                (t.pwm ?: profile.pwmCalibration.estimate(t.speedKmh, t.voltage))?.isFinite() == true
+            if (!usable) assertEquals(SafetyStatus.INVALID_DATA, out.status, "t=$t")
+            assertTrue(out.usage in 0f..1f && out.frame.brightness in 0..255)
+        }
     }
 
     @Test fun backwardsClockDoesNotBreakFilter() {

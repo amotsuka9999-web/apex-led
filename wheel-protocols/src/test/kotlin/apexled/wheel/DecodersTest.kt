@@ -236,3 +236,74 @@ class DecodersTest {
         assertNull(got.model)
     }
 }
+
+/** Robustez (auditoria, achados 4 e 16): concorrência, cabeçalhos falsos e ruído. */
+class DecodersRobustnessTest {
+    private fun veteranFrame(len: Int = 83, speed: Int = 400): ByteArray {
+        val f = ByteArray(len + 4)
+        f[0] = 0xDC.toByte(); f[1] = 0x5A; f[2] = 0x5C; f[3] = len.toByte()
+        f[6] = (speed shr 8).toByte(); f[7] = speed.toByte()
+        f[4] = 0x3A; f[5] = 0x7C   // 149,80 V
+        f[28] = (42254 shr 8).toByte(); f[29] = 42254.toByte()
+        val crc = CRC32().apply { update(f, 0, len) }.value
+        f[len] = (crc shr 24).toByte(); f[len + 1] = (crc shr 16).toByte(); f[len + 2] = (crc shr 8).toByte(); f[len + 3] = crc.toByte()
+        return f
+    }
+
+    @Test fun resetAndFeedFromDifferentThreadsNeverThrow() {
+        val d = VeteranDecoder()
+        val frame = veteranFrame()
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+        val feeder = Thread {
+            runCatching { repeat(20_000) { i -> d.feed(frame.copyOfRange(0, 1 + i % 80), i.toLong()); d.feed(frame, i.toLong()) } }
+                .onFailure { failures.incrementAndGet() }
+        }
+        val resetter = Thread { runCatching { repeat(20_000) { d.reset() } }.onFailure { failures.incrementAndGet() } }
+        feeder.start(); resetter.start(); feeder.join(); resetter.join()
+        assertEquals(0, failures.get())
+        val g = GotwayDecoder()
+        val gf = ByteArray(24).also { it[0] = 0x55; it[1] = 0xAA.toByte(); it[19] = 0x18; for (i in 20..23) it[i] = 0x5A }
+        val f2 = AtomicFail()
+        val t1 = Thread { runCatching { repeat(20_000) { g.feed(gf, it.toLong()) } }.onFailure { f2.n++ } }
+        val t2 = Thread { runCatching { repeat(20_000) { g.reset() } }.onFailure { f2.n++ } }
+        t1.start(); t2.start(); t1.join(); t2.join()
+        assertEquals(0, f2.n)
+    }
+
+    private class AtomicFail { @Volatile var n = 0 }
+
+    @Test fun fakeHeaderWithHugeLengthDoesNotSwallowFollowingFrames() {
+        val d = VeteranDecoder()
+        val fake = byteArrayOf(0xDC.toByte(), 0x5A, 0x5C, 0xFF.toByte())       // len = 255 > máximo plausível
+        val out = d.feed(fake + veteranFrame(speed = 100) + veteranFrame(speed = 200), 0)
+        assertEquals(listOf(10.0f, 20.0f), out.map { it.speedKmh })
+    }
+
+    @Test fun neverThrowsOnArbitraryBytes() {
+        val rnd = java.util.Random(1234)
+        val a = AutoDecoder()
+        repeat(3000) { i ->
+            val n = rnd.nextInt(64)
+            val b = ByteArray(n).also { rnd.nextBytes(it) }
+            // injeta cabeçalhos truncados e frames parciais no meio do ruído
+            if (rnd.nextInt(4) == 0) a.feed(byteArrayOf(0xDC.toByte(), 0x5A), i.toLong())
+            if (rnd.nextInt(4) == 0) a.feed(byteArrayOf(0x55, 0xAA.toByte()), i.toLong())
+            a.feed(b, i.toLong())
+        }
+        // depois do ruído ainda decodifica um frame válido
+        val ok = a.feed(veteranFrame(), 99999)
+        assertTrue(ok.isNotEmpty() || a.feed(veteranFrame(), 100000).isNotEmpty())
+    }
+
+    @Test fun decodedValuesAreAlwaysFiniteAndNonNegative() {
+        val rnd = java.util.Random(99)
+        val d = VeteranDecoder()
+        repeat(500) {
+            val f = veteranFrame(speed = rnd.nextInt(65536))
+            for (t in d.feed(f, it.toLong())) {
+                assertTrue(t.speedKmh.isFinite() && t.speedKmh >= 0f)
+                assertTrue(t.voltage.isFinite())
+            }
+        }
+    }
+}

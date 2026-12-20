@@ -33,8 +33,9 @@ class AutoDecoder(
     private val veteran: VeteranDecoder = VeteranDecoder(),
 ) : WheelDecoder {
     private var chosen: WheelDecoder? = null
-    override val model: String? get() = (chosen ?: veteran.takeIf { it.model != null })?.model
+    override val model: String? @Synchronized get() = (chosen ?: veteran.takeIf { it.model != null })?.model
 
+    @Synchronized
     override fun feed(bytes: ByteArray, nowMs: Long): List<Telemetry> {
         chosen?.let { return it.feed(bytes, nowMs) }
         val v = veteran.feed(bytes, nowMs)
@@ -44,5 +45,6 @@ class AutoDecoder(
         return emptyList()
     }
 
+    @Synchronized
     override fun reset() { chosen = null; gotway.reset(); veteran.reset() }
 }

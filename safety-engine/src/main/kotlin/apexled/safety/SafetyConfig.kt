@@ -52,6 +52,8 @@ data class SafetyConfig(
     val restPulse: RestPulseConfig = RestPulseConfig(),
     val fixedColor: FixedColorConfig = FixedColorConfig(),
     val brake: BrakeConfig = BrakeConfig(),
+    /** Trata tensão fora da faixa do perfil como dado inválido (estado de falha). */
+    val checkVoltage: Boolean = true,
 )
 
 data class FaultConfig(

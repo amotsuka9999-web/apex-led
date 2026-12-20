@@ -41,10 +41,12 @@ class GotwayDecoder(private val config: GotwayConfig = GotwayConfig()) : WheelDe
 
     override val model: String? = null
 
+    @Synchronized
     override fun reset() {
         buffer.clear(); hardwarePwm = null; batteryCurrentA = null; motorTempC = null
     }
 
+    @Synchronized
     override fun feed(bytes: ByteArray, nowMs: Long): List<Telemetry> {
         for (b in bytes) buffer.add(b)
         if (buffer.size > MAX_BUFFER) buffer.dropFirst(buffer.size - MAX_BUFFER)

@@ -15,7 +15,22 @@ enum class SafetyLevel(val label: String) {
 
 enum class LimitingFactor(val label: String) { PWM("PWM"), SPEED("Velocidade"), BATTERY("Bateria") }
 
-enum class SafetyStatus { NORMAL, NO_SIGNAL }
+enum class SafetyStatus {
+    NORMAL,
+    /** A roda não envia dados (nunca enviou, ou parou há mais que o tempo limite). */
+    NO_SIGNAL,
+    /** Chegam dados, mas não dá para confiar neles (PWM desconhecido, tensão absurda, valores não numéricos). */
+    INVALID_DATA,
+}
+
+/** Por que a fita está em estado de falha. [message] é o texto mostrado ao usuário. */
+enum class FaultReason(val message: String) {
+    NO_DATA("Sem dados da roda"),
+    STALE("Dados da roda parados"),
+    PWM_UNKNOWN("PWM indisponível: a roda não informa e a estimativa falhou"),
+    VOLTAGE_IMPLAUSIBLE("Tensão fora do esperado para o perfil (confira o perfil e a escala de tensão)"),
+    BAD_VALUES("Valores inválidos recebidos da roda"),
+}
 
 data class SafetyOutput(
     val frame: LedFrame,
@@ -28,6 +43,8 @@ data class SafetyOutput(
     val limiting: LimitingFactor?,
     val flashing: Boolean,
     val braking: Boolean = false,
+    /** Preenchido quando [status] não é NORMAL. */
+    val faultReason: FaultReason? = null,
 )
 
 /**
@@ -41,7 +58,7 @@ data class SafetyOutput(
  *
  * Não é thread-safe: chame de uma única corrotina/thread.
  */
-class SafetyEngine {
+open class SafetyEngine {
     private var smoothed = 0f
     private var lastNowMs = -1L
     private var hadSignal = false
@@ -59,7 +76,7 @@ class SafetyEngine {
         flashLatched = false; batteryFiltered = null; prevSampleTs = -1; brakeUntilMs = Long.MIN_VALUE
     }
 
-    fun update(
+    open fun update(
         telemetry: Telemetry?,
         nowMs: Long,
         profile: WheelProfile,
@@ -68,11 +85,18 @@ class SafetyEngine {
         val dt = if (lastNowMs < 0) 0f else ((nowMs - lastNowMs).coerceIn(0L, 2000L)) / 1000f
         lastNowMs = nowMs
 
-        val stale = telemetry == null || nowMs - telemetry.timestampMs > config.signalTimeoutMs
-        if (telemetry == null || stale) {
-            hadSignal = false
-            batteryFiltered = null
-            return faultOutput(nowMs, config)
+        if (telemetry == null) {
+            hadSignal = false; batteryFiltered = null
+            return fault(nowMs, config, SafetyStatus.NO_SIGNAL, FaultReason.NO_DATA)
+        }
+        if (nowMs - telemetry.timestampMs > config.signalTimeoutMs) {
+            hadSignal = false; batteryFiltered = null
+            return fault(nowMs, config, SafetyStatus.NO_SIGNAL, FaultReason.STALE)
+        }
+        validate(telemetry, profile, config)?.let { reason ->
+            // Dado presente mas inconfiável: nunca vira "uso 0%" (verde).
+            hadSignal = false; batteryFiltered = null
+            return fault(nowMs, config, SafetyStatus.INVALID_DATA, reason)
         }
 
         val raw = rawUsage(telemetry, profile, config, dt)
@@ -107,7 +131,7 @@ class SafetyEngine {
         }
         // Pulso lento parado.
         if (config.restPulse.enabled && telemetry.speedKmh < config.restPulse.belowKmh && !flashOn) {
-            val phase = 0.5f + 0.5f * sin((2.0 * PI * (nowMs % config.restPulse.periodMs) / config.restPulse.periodMs).toFloat())
+            val phase = 0.5f + 0.5f * sin((2.0 * PI * (nowMs % config.restPulse.periodMs.coerceAtLeast(MIN_PERIOD_MS)) / config.restPulse.periodMs.coerceAtLeast(MIN_PERIOD_MS)).toFloat())
             val k = config.restPulse.minBrightnessFraction + (1f - config.restPulse.minBrightnessFraction) * phase
             brightness = (brightness * k).toInt()
         }
@@ -116,10 +140,10 @@ class SafetyEngine {
             // Alerta crítico: cor do topo da escala, piscando em cheio. Prevalece sobre tudo.
             color = ColorScale.colorAt(profile.pwmStops, 1f, stepped = false)
             flashing = true
-            if ((nowMs % config.flashPeriodMs) >= config.flashPeriodMs / 2) brightness = 0
+            if ((nowMs % config.flashPeriodMs.coerceAtLeast(MIN_PERIOD_MS)) >= config.flashPeriodMs.coerceAtLeast(MIN_PERIOD_MS) / 2) brightness = 0
         } else if (braking) {
             color = Rgb.WHITE
-            if ((nowMs % config.brake.flashPeriodMs) >= config.brake.flashPeriodMs / 2) brightness = 0
+            if ((nowMs % config.brake.flashPeriodMs.coerceAtLeast(MIN_PERIOD_MS)) >= config.brake.flashPeriodMs.coerceAtLeast(MIN_PERIOD_MS) / 2) brightness = 0
         }
 
         val bar = if (barMode) LedFrame.Bar(usage, profile.pwmStops) else null
@@ -133,6 +157,19 @@ class SafetyEngine {
             flashing = flashing,
             braking = braking && !flashing,
         )
+    }
+
+    /** null = telemetria utilizável. */
+    private fun validate(t: Telemetry, profile: WheelProfile, config: SafetyConfig): FaultReason? {
+        if (!t.speedKmh.isFinite() || t.speedKmh < 0f || t.speedKmh > MAX_PLAUSIBLE_SPEED_KMH) return FaultReason.BAD_VALUES
+        if (!t.voltage.isFinite()) return FaultReason.BAD_VALUES
+        if (config.checkVoltage && !profile.voltagePlausible(t.voltage)) return FaultReason.VOLTAGE_IMPLAUSIBLE
+        val needsPwm = config.mode != SafetyMode.SPEED
+        if (needsPwm) {
+            val pwm = t.pwm ?: profile.pwmCalibration.estimate(t.speedKmh, t.voltage)
+            if (pwm == null || !pwm.isFinite()) return FaultReason.PWM_UNKNOWN
+        }
+        return null
     }
 
     // ---- fatores -------------------------------------------------------------------------------
@@ -234,29 +271,38 @@ class SafetyEngine {
 
     // ---- falha ---------------------------------------------------------------------------------
 
-    private fun faultOutput(nowMs: Long, config: SafetyConfig): SafetyOutput {
+    /** Quadro de falha (âmbar, configurável). Público para o orquestrador usar quando algo inesperado acontece. */
+    fun fault(
+        nowMs: Long,
+        config: SafetyConfig,
+        status: SafetyStatus = SafetyStatus.NO_SIGNAL,
+        reason: FaultReason = FaultReason.NO_DATA,
+    ): SafetyOutput {
         val f = config.fault
         val max = config.brightness.coerceIn(0, 255)
         val brightness = when (f.style) {
             FaultStyle.SOLID -> max
             FaultStyle.PULSE -> {
-                val phase = 0.5f + 0.5f * sin((2.0 * PI * (nowMs % f.periodMs) / f.periodMs).toFloat())
+                val phase = 0.5f + 0.5f * sin((2.0 * PI * (nowMs % f.periodMs.coerceAtLeast(MIN_PERIOD_MS)) / f.periodMs.coerceAtLeast(MIN_PERIOD_MS)).toFloat())
                 (max * (0.25f + 0.75f * phase)).toInt()
             }
             FaultStyle.FAST_FLASH -> if ((nowMs % 300L) < 150L) max else 0
         }
         return SafetyOutput(
             frame = LedFrame(f.color, brightness, null),
-            status = SafetyStatus.NO_SIGNAL,
+            status = status,
             usage = 1f,
             margin = 0f,
             level = SafetyLevel.CRITICAL,
             limiting = null,
             flashing = false,
+            faultReason = reason,
         )
     }
 
     private companion object {
         const val ATTENTION_AT = 0.60f
+        const val MAX_PLAUSIBLE_SPEED_KMH = 400f
+        const val MIN_PERIOD_MS = 50L
     }
 }
