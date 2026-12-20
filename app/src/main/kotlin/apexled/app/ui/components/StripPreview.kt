@@ -87,9 +87,10 @@ fun StripPreview(state: LedState, modifier: Modifier = Modifier, caption: String
     }
     val shown = minOf(state.pixelCount, 48).coerceAtLeast(8)
     val px = previewPixels(state, shown, tick)
+    val bar = state.bar
     val description = when {
         !state.power -> "Prévia da fita: desligada"
-        state.bar != null -> "Prévia da fita: barra de margem, ${(state.bar.fraction * 100).toInt()} por cento"
+        bar != null -> "Prévia da fita: barra de margem, ${(bar.fraction * 100).toInt()} por cento"
         state.effectId == LedState.EFFECT_SOLID -> "Prévia da fita: cor sólida #${px.firstOrNull()?.toHex() ?: "000000"}"
         else -> "Prévia da fita: efeito ${Sp621eEffects.find(state.effectId)?.name ?: "dinâmico"}"
     }
