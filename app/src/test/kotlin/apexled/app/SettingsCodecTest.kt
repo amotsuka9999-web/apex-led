@@ -103,4 +103,15 @@ class SettingsCodecTest {
         assertTrue(broken.activeProfile.validationIssues().isEmpty())           // a execução usa valores seguros
         assertTrue(broken.activeProfile.emptyVoltage < broken.activeProfile.fullVoltage)
     }
+
+    @Test fun nonFiniteTextualNumbersNeverReachTheConfig() {
+        val json = """{"safety":{"releaseSeconds":"NaN","hysteresis":"Infinity","attackSeconds":"-Infinity","speedLimitKmh":"NaN",
+            "batteryFilterSeconds":"NaN"},"profiles":[{"id":"a","model":"CUSTOM","maxSpeedKmh":"Infinity","flashAbovePwm":"NaN"}]}"""
+        val s = SettingsCodec.decode(json)
+        with(s.safety) {
+            assertTrue(releaseSeconds.isFinite() && hysteresis.isFinite() && attackSeconds.isFinite() && batteryFilterSeconds.isFinite())
+            assertNull(speedLimitKmh)
+        }
+        assertTrue(s.profiles.single().maxSpeedKmh.isFinite() && s.profiles.single().flashAbovePwm.isFinite())
+    }
 }

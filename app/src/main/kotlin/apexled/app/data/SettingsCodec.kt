@@ -112,7 +112,7 @@ object SettingsCodec {
             WheelModel.BEGODE_A2 -> WheelProfile.begodeA2()
             WheelModel.CUSTOM -> WheelProfile.begodeA2().copy(model = WheelModel.CUSTOM)
         }
-        fun f(k: String, d: Float) = if (o.has(k)) o.optDouble(k, d.toDouble()).toFloat() else d
+        fun f(k: String, d: Float) = if (o.has(k)) o.optDouble(k, d.toDouble()).toFloat().takeIf { it.isFinite() } ?: d else d
         val stops = o.optJSONArray("stops")?.let { a ->
             (0 until a.length()).mapNotNull {
                 runCatching { a.getJSONObject(it).let { s -> ColorStop(s.getDouble("at").toFloat().coerceIn(0f, 1f), rgb(s.getJSONArray("c"), Rgb.WHITE)) } }.getOrNull()
@@ -159,12 +159,12 @@ object SettingsCodec {
 
     private fun safety(o: JSONObject): SafetyConfig {
         val d = SafetyConfig()
-        fun f(k: String, x: Float) = if (o.has(k)) o.optDouble(k, x.toDouble()).toFloat() else x
+        fun f(k: String, x: Float) = if (o.has(k)) o.optDouble(k, x.toDouble()).toFloat().takeIf { it.isFinite() } ?: x else x
         return SafetyConfig(
             enabled = o.optBoolean("enabled", d.enabled),
             mode = enumOr(o.optString("mode"), d.mode),
             stepped = o.optBoolean("stepped", d.stepped),
-            speedLimitKmh = if (o.isNull("speedLimitKmh") || !o.has("speedLimitKmh")) null else o.optDouble("speedLimitKmh").toFloat().takeIf { it > 0f },
+            speedLimitKmh = if (o.isNull("speedLimitKmh") || !o.has("speedLimitKmh")) null else o.optDouble("speedLimitKmh").toFloat().takeIf { it.isFinite() && it > 0f },
             brightness = o.optInt("brightness", d.brightness).coerceIn(0, 255),
             attackSeconds = f("attackSeconds", d.attackSeconds).coerceIn(0f, 10f),
             releaseSeconds = f("releaseSeconds", d.releaseSeconds).coerceIn(0f, 30f),
