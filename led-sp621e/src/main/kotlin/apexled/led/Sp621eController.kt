@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -134,28 +135,28 @@ class Sp621eController(
     }
 
     override fun send(command: LedCommand) {
+        // Atualizações atômicas (CAS): UI e motor de segurança podem chamar de threads diferentes.
         when (command) {
-            is LedCommand.Power -> _state.value = _state.value.copy(power = command.on)
-            is LedCommand.Solid -> _state.value = _state.value.copy(
-                color = command.color, brightness = command.brightness.coerceIn(0, 255),
-                effectId = LedState.EFFECT_SOLID, bar = null,
-            )
-            is LedCommand.Brightness -> _state.value = _state.value.copy(brightness = command.level.coerceIn(0, 255))
-            is LedCommand.Effect -> _state.value = _state.value.copy(effectId = command.effectId, bar = null)
-            is LedCommand.EffectSpeed -> _state.value = _state.value.copy(effectSpeed = command.speed.coerceIn(1, Sp621ePackets.MAX_SPEED))
-            is LedCommand.EffectLength -> _state.value = _state.value.copy(effectLength = command.length.coerceIn(1, Sp621ePackets.MAX_LENGTH))
+            is LedCommand.Power -> _state.update { it.copy(power = command.on) }
+            is LedCommand.Solid -> _state.update {
+                it.copy(color = command.color, brightness = command.brightness.coerceIn(0, 255), effectId = LedState.EFFECT_SOLID, bar = null)
+            }
+            is LedCommand.Brightness -> _state.update { it.copy(brightness = command.level.coerceIn(0, 255)) }
+            is LedCommand.Effect -> _state.update { it.copy(effectId = command.effectId, bar = null) }
+            is LedCommand.EffectSpeed -> _state.update { it.copy(effectSpeed = command.speed.coerceIn(1, Sp621ePackets.MAX_SPEED)) }
+            is LedCommand.EffectLength -> _state.update { it.copy(effectLength = command.length.coerceIn(1, Sp621ePackets.MAX_LENGTH)) }
             is LedCommand.Order -> {
-                _state.value = _state.value.copy(order = command.order)
+                _state.update { it.copy(order = command.order) }
                 enqueueOneShot(Sp621ePackets.chipOrder(command.order))
             }
             is LedCommand.PixelCount -> {
-                _state.value = _state.value.copy(pixelCount = command.count.coerceIn(1, 2048))
+                _state.update { it.copy(pixelCount = command.count.coerceIn(1, 2048)) }
                 val p = Sp621ePackets.pixelCount(command.count)
                 if (p == null) _notices.tryEmit("Quantidade de pixels salva só no app: comando do SP621E ainda não capturado (docs/captura-ble.md).")
                 else enqueueOneShot(p)
             }
             is LedCommand.IcType -> {
-                _state.value = _state.value.copy(ic = command.ic)
+                _state.update { it.copy(ic = command.ic) }
                 val p = Sp621ePackets.icType(command.ic.ordinal)
                 if (p == null) _notices.tryEmit("Tipo de CI salvo só no app: comando do SP621E ainda não capturado (docs/captura-ble.md).")
                 else enqueueOneShot(p)
@@ -168,14 +169,16 @@ class Sp621eController(
         // O brilho já é aplicado direto nos canais RGB: independe do significado exato do byte de nível,
         // e o quadro "apagado" do pisca fica realmente preto.
         val level = frame.brightness.coerceIn(0, 255) / 255f
-        _state.value = _state.value.copy(
-            power = true,
-            effectId = LedState.EFFECT_SOLID,
-            color = frame.color.scaled(level),
-            brightness = 255,
-            bar = frame.bar,
-            barBrightness = frame.brightness,
-        )
+        _state.update {
+            it.copy(
+                power = true,
+                effectId = LedState.EFFECT_SOLID,
+                color = frame.color.scaled(level),
+                brightness = 255,
+                bar = frame.bar,
+                barBrightness = frame.brightness,
+            )
+        }
         wake.trySend(Unit)
     }
 

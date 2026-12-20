@@ -14,6 +14,7 @@ import apexled.wheel.WheelDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -45,7 +46,13 @@ class DirectBleSource(
 
     val rssi: StateFlow<Int?> get() = gatt.rssi
 
+    private companion object { const val FAILED_AFTER_ATTEMPTS = 6 }
+
     private var jobs = emptyList<Job>()
+
+    /** Frames que o decoder recusou com exceção (diagnóstico). */
+    @Volatile var decodeErrors: Int = 0
+        private set
 
     override fun start() {
         if (jobs.isNotEmpty()) return
@@ -53,21 +60,24 @@ class DirectBleSource(
         _status.value = SourceStatus.Connecting("Conectando à roda…")
         jobs = listOf(
             scope.launch {
-                gatt.state.collect { s ->
-                    _status.value = when (s) {
+                combine(gatt.state, gatt.attempts, gatt.lastError) { st, attempts, err -> Triple(st, attempts, err) }.collect { (st, attempts, err) ->
+                    _status.value = when (st) {
                         LedLinkState.CONNECTED -> SourceStatus.Connected(gatt.deviceName.value)
                         LedLinkState.CONNECTING -> SourceStatus.Connecting("Conectando à roda…")
-                        LedLinkState.RECONNECTING -> SourceStatus.Connecting(
-                            "Reconectando… ${gatt.lastError.value ?: "(a roda pode estar conectada ao WheelLog)"}"
-                        )
-                        LedLinkState.DISCONNECTED, LedLinkState.SCANNING -> SourceStatus.Idle
+                        LedLinkState.RECONNECTING ->
+                            if (attempts >= FAILED_AFTER_ATTEMPTS) SourceStatus.Failed(
+                                (err ?: "Sem resposta da roda") + ". Ainda tentando… (feche o WheelLog: a roda só aceita uma conexão)"
+                            ) else SourceStatus.Connecting("Reconectando… ${err ?: "(a roda pode estar conectada ao WheelLog)"}")
+                        LedLinkState.DISCONNECTED, LedLinkState.SCANNING ->
+                            err?.let { SourceStatus.Failed(it) } ?: SourceStatus.Idle
                     }
-                    if (s == LedLinkState.RECONNECTING) decoder.reset()
+                    if (st == LedLinkState.RECONNECTING) decoder.reset()
                 }
             },
             scope.launch {
                 gatt.notifications.collect { bytes ->
-                    val list = decoder.feed(bytes, clock.nowMs())
+                    // Um frame corrompido nunca deve derrubar a coleta (nem o app).
+                    val list = try { decoder.feed(bytes, clock.nowMs()) } catch (e: Exception) { decodeErrors++; emptyList() }
                     if (list.isNotEmpty()) {
                         _model.value = decoder.model ?: _model.value
                         _telemetry.value = list.last().withBatteryFrom(profile())

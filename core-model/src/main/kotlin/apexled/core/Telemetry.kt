@@ -62,3 +62,18 @@ fun interface Clock {
 /** Preenche o percentual de bateria pela curva do perfil quando a roda não o informa. */
 fun Telemetry.withBatteryFrom(profile: WheelProfile): Telemetry =
     if (batteryPercent != null) this else copy(batteryPercent = profile.batteryPercentFor(voltage))
+
+/** Situação percebida da roda, combinando o estado da conexão com o frescor dos dados. */
+enum class WheelHealth { OFF, CONNECTING, FAILED, NO_DATA, OK }
+
+/**
+ * "Conectado" sem dados chegando NÃO é "ok": a pílula da UI usa isto para não mostrar verde quando a roda calou.
+ * [timeoutMs] deve ser o mesmo tempo limite do motor de segurança.
+ */
+fun wheelHealth(status: SourceStatus, telemetry: Telemetry?, nowMs: Long, timeoutMs: Long): WheelHealth = when (status) {
+    SourceStatus.Idle -> WheelHealth.OFF
+    is SourceStatus.Connecting -> WheelHealth.CONNECTING
+    is SourceStatus.Failed -> WheelHealth.FAILED
+    is SourceStatus.Connected ->
+        if (telemetry != null && nowMs - telemetry.timestampMs <= timeoutMs) WheelHealth.OK else WheelHealth.NO_DATA
+}

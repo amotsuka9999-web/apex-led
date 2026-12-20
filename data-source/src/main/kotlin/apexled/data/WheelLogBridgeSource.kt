@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class WheelLogBridgeSource(
     private val context: Context,
     private val clock: Clock = Clock.SYSTEM,
+    private val filter: BridgeFilter = BridgeFilter(Build.VERSION.SDK_INT),
 ) : WheelDataSource {
     override val kind = SourceKind.WHEELLOG_BRIDGE
     private val _status = MutableStateFlow<SourceStatus>(SourceStatus.Idle)
@@ -41,12 +42,22 @@ class WheelLogBridgeSource(
 
     private var registered = false
 
+    private val _rejected = MutableStateFlow(0)
+    /** Quantos broadcasts foram descartados pelo [BridgeFilter] (remetente não confiável, valores impossíveis…). */
+    val rejected: StateFlow<Int> = _rejected.asStateFlow()
+    private val _senderVerified = MutableStateFlow<Boolean?>(null)
+    /** true = origem confirmada como WheelLog; false = Android < 14, origem não verificável; null = nada recebido. */
+    val senderVerified: StateFlow<Boolean?> = _senderVerified.asStateFlow()
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
                 ACTION_DATA -> {
-                    _status.value = SourceStatus.Connected("WheelLog")
-                    _telemetry.value = parseIntent(
+                    val sender = if (Build.VERSION.SDK_INT >= 34) sentFromPackage else null
+                    val result = filter.evaluate(
+                        sentFromPackage = sender,
+                        hasPwm = intent.hasExtra("PWM"),
+                        hasVoltage = intent.hasExtra("Voltage"),
                         speed = intent.getIntExtra("Speed", 0),
                         pwm = intent.getDoubleExtra("PWM", Double.NaN),
                         voltage = intent.getIntExtra("Voltage", 0),
@@ -55,6 +66,19 @@ class WheelLogBridgeSource(
                         temp = intent.getIntExtra("Temp1", Int.MIN_VALUE),
                         nowMs = clock.nowMs(),
                     )
+                    when (result) {
+                        is BridgeFilter.Result.Accepted -> {
+                            _senderVerified.value = result.senderVerified
+                            _status.value = SourceStatus.Connected("WheelLog")
+                            _telemetry.value = result.telemetry
+                        }
+                        is BridgeFilter.Result.Rejected -> {
+                            _rejected.value = _rejected.value + 1
+                            if (_telemetry.value == null) {
+                                _status.value = SourceStatus.Connecting("Ignorando broadcasts não confiáveis (${result.reason}); ${_rejected.value} até agora")
+                            }
+                        }
+                    }
                 }
                 ACTION_CONNECTION -> {
                     // O extra "connection_state" é um inteiro do WheelLog; só usamos para avisar quando cai.
@@ -67,10 +91,11 @@ class WheelLogBridgeSource(
 
     override fun start() {
         if (registered) return
-        val filter = IntentFilter().apply { addAction(ACTION_DATA); addAction(ACTION_CONNECTION) }
-        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-        else @Suppress("UnspecifiedRegisterReceiverFlag") context.registerReceiver(receiver, filter)
+        val intentFilter = IntentFilter().apply { addAction(ACTION_DATA); addAction(ACTION_CONNECTION) }
+        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, intentFilter, Context.RECEIVER_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") context.registerReceiver(receiver, intentFilter)
         registered = true
+        filter.reset(); _rejected.value = 0; _senderVerified.value = null
         _status.value = SourceStatus.Connecting("Aguardando dados do WheelLog (abra o WheelLog e conecte a roda)")
     }
 

@@ -300,3 +300,29 @@ class FakeLedControllerTest {
         assertEquals(Rgb(255, 0, 0), f.state.value.color)
     }
 }
+
+/** Auditoria, achado 6: atualizações concorrentes não podem perder escritas. */
+class LedStateConcurrencyTest {
+    @Test fun concurrentCommandsFromManyThreadsAreNotLost() {
+        val f = FakeLedController(LedState())
+        val threads = (0 until 4).map { t ->
+            Thread {
+                repeat(2000) { i ->
+                    when (t) {
+                        0 -> f.send(LedCommand.EffectSpeed(1 + i % 10))
+                        1 -> f.send(LedCommand.EffectLength(1 + i % 150))
+                        2 -> f.applyFrame(LedFrame(Rgb(i % 256, 0, 0), 255))
+                        else -> f.send(LedCommand.PixelCount(10 + i % 100))
+                    }
+                }
+            }
+        }
+        threads.forEach { it.start() }; threads.forEach { it.join() }
+        // o último valor de cada thread (i = 1999) tem que estar presente: nenhum campo foi sobrescrito por cópia velha
+        val s = f.state.value
+        assertEquals(1 + 1999 % 10, s.effectSpeed)
+        assertEquals(1 + 1999 % 150, s.effectLength)
+        assertEquals(10 + 1999 % 100, s.pixelCount)
+        assertEquals(Rgb(1999 % 256, 0, 0), s.color)
+    }
+}
