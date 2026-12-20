@@ -137,24 +137,34 @@ fun <T> ChipRow(options: List<T>, selected: T, label: (T) -> String, onSelect: (
     }
 }
 
-/** Campo numérico que só confirma valores válidos e não reescreve o texto enquanto o usuário digita. */
+/**
+ * Campo numérico: só repassa valores FINITOS (descarta "NaN", "Infinity") e dentro de [range]; fora da faixa o campo
+ * fica em vermelho com a faixa aceita. Não reescreve o texto enquanto o usuário digita.
+ */
 @Composable
-fun NumberField(label: String, value: Float, onChange: (Float) -> Unit, modifier: Modifier = Modifier, decimals: Int = 1, suffix: String? = null) {
+fun NumberField(
+    label: String, value: Float, onChange: (Float) -> Unit, modifier: Modifier = Modifier, decimals: Int = 1,
+    suffix: String? = null, range: ClosedFloatingPointRange<Float> = -1e6f..1e6f,
+) {
     fun fmt(v: Float) = String.format(Locale.US, "%.${decimals}f", v)
     var text by remember { mutableStateOf(fmt(value)) }
+    val typed = text.replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() }
+    val invalid = typed == null || typed !in range
     // Só ressincroniza quando o valor mudou por fora (ex.: "restaurar padrão"), não pelo que foi digitado.
     LaunchedEffect(value) {
-        val typed = text.replace(',', '.').toFloatOrNull()
         if (typed == null || kotlin.math.abs(typed - value) > 0.0005f) text = fmt(value)
     }
     OutlinedTextField(
         value = text,
         onValueChange = { t ->
             text = t
-            t.replace(',', '.').toFloatOrNull()?.let(onChange)
+            val v = t.replace(',', '.').toFloatOrNull()
+            if (v != null && v.isFinite() && v in range) onChange(v)
         },
         label = { Text(label) },
         suffix = suffix?.let { { Text(it) } },
+        supportingText = if (invalid) ({ Text("Use ${fmt(range.start)} a ${fmt(range.endInclusive)}") }) else null,
+        isError = invalid,
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = modifier,

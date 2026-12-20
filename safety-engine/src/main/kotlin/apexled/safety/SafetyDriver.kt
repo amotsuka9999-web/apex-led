@@ -13,7 +13,7 @@ import apexled.core.restore
  *  - se qualquer coisa inesperada lançar exceção, aplica o quadro de FALHA (âmbar) em vez de congelar na última cor;
  *  - ao desativar (ou em [release]), devolve a fita ao estado manual guardado.
  *
- * Lógica pura (sem Android, sem corrotinas): chame de uma única thread.
+ * Lógica pura (sem Android, sem corrotinas). Os métodos são sincronizados: o ciclo de segurança e a UI (parar tudo) podem chamar de threads diferentes.
  */
 class SafetyDriver(
     private val engine: SafetyEngine = SafetyEngine(),
@@ -27,6 +27,7 @@ class SafetyDriver(
     var lastOutput: SafetyOutput? = null
         private set
 
+    @Synchronized
     fun tick(
         active: Boolean,
         telemetry: Telemetry?,
@@ -61,6 +62,7 @@ class SafetyDriver(
     }
 
     /** Devolve a fita ao estado manual guardado. Idempotente. */
+    @Synchronized
     fun release(led: LedController) {
         if (!driving) return
         driving = false

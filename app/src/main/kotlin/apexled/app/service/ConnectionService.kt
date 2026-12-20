@@ -17,8 +17,8 @@ import apexled.app.AppGraph
 import apexled.app.ApexApp
 import apexled.app.MainActivity
 import apexled.app.R
-import apexled.core.LedLinkState
-import apexled.core.SourceStatus
+import apexled.app.LedUi
+import apexled.core.WheelHealth
 import apexled.data.ble.BlePermissions
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
@@ -54,21 +54,23 @@ class ConnectionService : Service() {
         }
         job?.cancel()
         job = graph.scope.launch {
-            combine(graph.telemetry, graph.sourceStatus, graph.ledLink, graph.safety, graph.needsForeground) { t, st, link, safe, need ->
+            combine(graph.telemetry, graph.wheelHealth, graph.ledUi, graph.safety, graph.needsForeground) { t, health, led, safe, need ->
                 if (!need) null else buildString {
                     append("Roda: ")
-                    append(when (st) {
-                        is SourceStatus.Connected -> if (t != null) String.format(Locale.US, "%.0f km/h", t.speedKmh) +
+                    append(when (health) {
+                        WheelHealth.OK -> if (t != null) String.format(Locale.US, "%.0f km/h", t.speedKmh) +
                             (t.pwm?.let { String.format(Locale.US, " · PWM %.0f%%", it * 100) } ?: "") else "conectada"
-                        is SourceStatus.Connecting -> "conectando…"
-                        is SourceStatus.Failed -> "falha"
-                        SourceStatus.Idle -> "desligada"
+                        WheelHealth.NO_DATA -> "SEM DADOS"
+                        WheelHealth.CONNECTING -> "conectando…"
+                        WheelHealth.FAILED -> "falha"
+                        WheelHealth.OFF -> "desligada"
                     })
-                    append("  |  LED: ")
-                    append(when (link) {
-                        LedLinkState.CONNECTED -> "ok"
-                        LedLinkState.DISCONNECTED -> "desconectado"
-                        else -> "reconectando…"
+                    append("  |  Fita: ")
+                    append(when (led) {
+                        LedUi.CONNECTED -> "ok"
+                        LedUi.SIMULATED -> "simulada"
+                        LedUi.CONNECTING, LedUi.RECONNECTING -> "reconectando…"
+                        else -> "DESCONECTADA"
                     })
                     if (safe != null) append("  |  ").append(safe.level.label)
                 }
@@ -82,7 +84,7 @@ class ConnectionService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun stopForegroundCompat() = ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -107,6 +109,12 @@ class ConnectionService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .addAction(0, "Parar", stop)
+            // velocidade/PWM não aparecem na tela de bloqueio
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                    .setContentTitle("Apex LED").setContentText("Conectado").build(),
+            )
             .build()
     }
 
@@ -115,17 +123,10 @@ class ConnectionService : Service() {
         private const val NOTIF_ID = 42
         private const val ACTION_STOP = "apexled.STOP"
 
-        /** Liga o serviço se há algo conectado que precise dele (o serviço se encerra sozinho quando não precisar). */
-        fun sync(context: Context, graph: AppGraph) {
+        /** Liga o serviço em primeiro plano (ele se encerra sozinho quando nada mais precisa dele). */
+        fun start(context: Context, @Suppress("UNUSED_PARAMETER") graph: AppGraph) {
             if (!BlePermissions.hasAll(context)) return
-            if (graph.needsForeground.value || shouldStartSoon(graph)) {
-                runCatching { ContextCompat.startForegroundService(context, Intent(context, ConnectionService::class.java)) }
-            }
-        }
-
-        private fun shouldStartSoon(graph: AppGraph): Boolean {
-            val s = graph.settings.value
-            return (graph.source.value?.kind?.let { it != apexled.core.SourceKind.SIMULATOR } == true) || !s.ledSimulated
+            runCatching { ContextCompat.startForegroundService(context, Intent(context, ConnectionService::class.java)) }
         }
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Create
@@ -42,8 +43,12 @@ import apexled.app.ui.screens.EffectsScreen
 import apexled.app.ui.screens.HomeScreen
 import apexled.app.ui.screens.SafetyScreen
 import apexled.app.ui.screens.StripScreen
-import apexled.core.LedLinkState
-import apexled.core.SourceStatus
+import apexled.app.LedUi
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.runtime.DisposableEffect
+import apexled.core.WheelHealth
 import java.util.Locale
 
 private enum class Tab(val label: String, val icon: ImageVector) {
@@ -63,9 +68,18 @@ fun MainScreen(graph: AppGraph) {
     val settings by graph.settings.collectAsState()
     val loaded by graph.loaded.collectAsState()
     val ledState by graph.ledState.collectAsState()
-    val ledLink by graph.ledLink.collectAsState()
-    val srcStatus by graph.sourceStatus.collectAsState()
+    val ledUi by graph.ledUi.collectAsState()
+    val health by graph.wheelHealth.collectAsState()
     val safety by graph.safety.collectAsState()
+    val alerts by graph.alerts.collectAsState()
+
+    // O usuário pode conceder/revogar permissões nas Configurações do Android: reavalia ao voltar ao app.
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) graph.refreshPermission() }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     if (loaded && !settings.disclaimerAccepted) DisclaimerDialog { graph.update { it.copy(disclaimerAccepted = true) } }
@@ -77,24 +91,28 @@ fun MainScreen(graph: AppGraph) {
                 Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Apex LED", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(end = 4.dp))
-                    val (ledText, ledColor) = when {
-                        settings.ledSimulated -> "Fita simulada" to WarnAmber
-                        ledLink == LedLinkState.CONNECTED -> "Fita ok" to OkGreen
-                        ledLink == LedLinkState.DISCONNECTED -> "Fita desconectada" to BadRed
-                        else -> "Fita reconectando" to WarnAmber
+                    val (ledText, ledColor) = when (ledUi) {
+                        LedUi.SIMULATED -> "Fita simulada" to WarnAmber
+                        LedUi.NEEDS_PERMISSION -> "Fita: sem permissão" to BadRed
+                        LedUi.NOT_CHOSEN -> "Escolha a fita" to WarnAmber
+                        LedUi.CONNECTED -> "Fita ok" to OkGreen
+                        LedUi.DISCONNECTED -> "Fita desconectada" to BadRed
+                        LedUi.CONNECTING, LedUi.RECONNECTING -> "Fita reconectando" to WarnAmber
                     }
                     StatusPill(ledText, ledColor)
-                    val (wText, wColor) = when (srcStatus) {
-                        is SourceStatus.Connected -> "Roda ok" to OkGreen
-                        is SourceStatus.Connecting -> "Roda…" to WarnAmber
-                        is SourceStatus.Failed -> "Roda falhou" to BadRed
-                        SourceStatus.Idle -> "Roda off" to MaterialTheme.colorScheme.onSurfaceVariant
+                    val (wText, wColor) = when (health) {
+                        WheelHealth.OK -> "Roda ok" to OkGreen
+                        WheelHealth.NO_DATA -> "Roda sem dados" to WarnAmber
+                        WheelHealth.CONNECTING -> "Roda…" to WarnAmber
+                        WheelHealth.FAILED -> "Roda falhou" to BadRed
+                        WheelHealth.OFF -> "Roda off" to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     StatusPill(wText, wColor)
                 }
                 val caption = safety?.let {
                     String.format(Locale.US, "Segurança: %s · margem %.0f%%", it.level.label, it.margin * 100)
                 } ?: "Controle manual"
+                AlertBanner(alerts)
                 StripPreview(ledState, caption = caption)
             }
         },
@@ -133,10 +151,27 @@ private fun DisclaimerDialog(onAccept: () -> Unit) {
                     "ADICIONAL: ele NÃO substitui os alarmes, o tiltback nem a atenção de quem pilota.\n\n" +
                     "A leitura depende de Bluetooth e do protocolo da roda; pode falhar, atrasar ou ficar desatualizada. " +
                     "Se a fita ficar âmbar, o app perdeu os dados da roda. Nunca confie só nas luzes.\n\n" +
+                    "IMPORTANTE: se o app for fechado ou o Bluetooth da fita cair, a fita MANTÉM a última cor (ela não sabe que perdeu o app). " +
+                    "Por isso o app vibra e avisa quando a fita ou a roda desconectam.\n\n" +
                     "Ainda não foi validado em roda nem em controlador reais: teste parado e em baixa velocidade primeiro.",
                 style = MaterialTheme.typography.bodyLarge,
             )
         },
         confirmButton = { TextButton(onAccept) { Text("Entendi e aceito") } },
     )
+}
+
+@Composable
+private fun AlertBanner(alerts: Set<apexled.app.alerts.AppAlert>) {
+    if (alerts.isEmpty()) return
+    val worst = alerts.maxBy { it.priority }
+    androidx.compose.material3.Card(
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth(),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = BadRed.copy(alpha = 0.18f)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, BadRed),
+    ) {
+        Text(
+            "⚠ " + worst.message, Modifier.padding(12.dp), style = MaterialTheme.typography.titleMedium, color = BadRed,
+        )
+    }
 }

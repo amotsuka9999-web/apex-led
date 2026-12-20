@@ -68,6 +68,19 @@ data class WheelProfile(
     fun voltagePlausible(v: Float): Boolean =
         v.isFinite() && v > 0f && v >= emptyVoltage * 0.75f && v <= fullVoltage * 1.25f
 
+    /**
+     * Problemas que o usuário precisa corrigir (mostrados no editor). Valores inválidos NÃO são corrigidos enquanto se
+     * digita; em execução o app usa [sanitized], que nunca deixa um valor absurdo desligar a segurança em silêncio.
+     */
+    fun validationIssues(): List<String> = buildList {
+        if (emptyVoltage >= fullVoltage) add("Tensão vazia precisa ser menor que a cheia (senão o fator de bateria fica desligado).")
+        if (lowBatteryCriticalPercent >= lowBatteryWarnPercent) add("Bateria crítica precisa ser menor que o aviso.")
+        if (maxSpeedKmh < 5f) add("Velocidade máxima muito baixa.")
+        if (pwmCalibration.rotationSpeedKmh < 5f || pwmCalibration.rotationVoltage < 10f) add("Calibração do PWM fora de faixa.")
+        if (pwmStops.size < 2) add("São necessárias ao menos 2 faixas de cor.")
+        if (!(voltageScale in 0.5f..4f)) add("Escala de tensão deve ficar entre 0,5 e 4.")
+    }
+
     /** Devolve uma cópia com todos os campos finitos e dentro de faixas seguras (nunca lança). */
     fun sanitized(): WheelProfile {
         fun Float.ok(d: Float, lo: Float, hi: Float) = if (isFinite()) coerceIn(lo, hi) else d

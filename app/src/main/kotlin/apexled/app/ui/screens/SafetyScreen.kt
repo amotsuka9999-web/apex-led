@@ -58,13 +58,11 @@ fun SafetyScreen(graph: AppGraph) {
     val src by graph.source.collectAsState()
     val telemetry by graph.telemetry.collectAsState()
     val cfg = settings.safety
-    val profile = settings.activeProfile
+    val profile = settings.editableProfile
     var editProfile by remember { mutableStateOf(false) }
 
     fun upd(f: (SafetyConfig) -> SafetyConfig) = graph.update { it.copy(safety = f(it.safety)) }
-    fun updProfile(f: (WheelProfile) -> WheelProfile) = graph.update { s ->
-        s.copy(profiles = s.profiles.map { if (it.id == s.activeProfileId) f(it) else it })
-    }
+    fun updProfile(f: (WheelProfile) -> WheelProfile) = graph.updateProfile(f)
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
 
@@ -72,13 +70,21 @@ fun SafetyScreen(graph: AppGraph) {
         SectionCard("Segurança automática", "A fita muda de cor conforme a margem que a roda ainda tem.") {
             SwitchRow("Ativar", cfg.enabled, { v -> upd { it.copy(enabled = v) } },
                 hint = "Só assume a fita enquanto a roda estiver conectada (ou o simulador rodando).")
-            SafetyMeter(profile.pwmStops, out?.usage)
+            SwitchRow("Vibrar o celular nos alertas", settings.hapticAlerts, { v -> graph.update { it.copy(hapticAlerts = v) } },
+                hint = "Margem esgotada, fita desconectada ou roda sem dados.")
+            Text("⚠ Se o app fechar ou o Bluetooth da fita cair, a fita mantém a última cor. O app avisa por vibração e notificação, " +
+                "mas a fita sozinha não consegue sinalizar a própria queda.",
+                style = MaterialTheme.typography.labelMedium, color = WarnAmber)
+            SafetyMeter(profile.pwmStops, out?.takeIf { it.status == SafetyStatus.NORMAL }?.usage)
             val o = out
             when {
                 o == null && src == null -> Text("Conecte a roda (aba Início) para a segurança assumir a fita.", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 o == null -> Text("Segurança pausada.", style = MaterialTheme.typography.bodyMedium)
-                o.status == SafetyStatus.NO_SIGNAL -> Text("SEM DADOS DA RODA — fita em estado de falha (âmbar).", style = MaterialTheme.typography.titleMedium, color = WarnAmber)
+                o.status != SafetyStatus.NORMAL -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("FALHA — fita em âmbar", style = MaterialTheme.typography.titleMedium, color = WarnAmber)
+                    Text(o.faultReason?.message ?: "Sem dados da roda", style = MaterialTheme.typography.bodyMedium)
+                }
                 else -> {
                     val c = when (o.level) {
                         apexled.safety.SafetyLevel.OK -> OkGreen
@@ -134,9 +140,10 @@ fun SafetyScreen(graph: AppGraph) {
         // ---- faixas -----------------------------------------------------------------------
         SectionCard("Faixas de cor (PWM)", "Fração de PWM em que cada cor é atingida.") {
             SafetyMeter(profile.pwmStops, null)
-            profile.pwmStops.sortedBy { it.at }.forEachIndexed { i, stop ->
-                StopRow(stop, onChange = { n -> updProfile { p -> p.copy(pwmStops = p.pwmStops.sortedBy { it.at }.toMutableList().also { it[i] = n }) } },
-                    onDelete = if (profile.pwmStops.size > 2) ({ updProfile { p -> p.copy(pwmStops = p.pwmStops.sortedBy { it.at }.filterIndexed { j, _ -> j != i }) } }) else null)
+            // Editadas na ordem em que estão guardadas: ordenar durante o arrasto trocaria o item editado (o motor ordena sozinho).
+            profile.pwmStops.forEachIndexed { i, stop ->
+                StopRow(stop, onChange = { n -> updProfile { p -> p.copy(pwmStops = p.pwmStops.toMutableList().also { if (i in it.indices) it[i] = n }) } },
+                    onDelete = if (profile.pwmStops.size > 2) ({ updProfile { p -> p.copy(pwmStops = p.pwmStops.filterIndexed { j, _ -> j != i }) } }) else null)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BigButton("Adicionar faixa", { updProfile { p -> p.copy(pwmStops = p.pwmStops + ColorStop(0.95f, Rgb(255, 0, 0))) } }, Modifier.weight(1f), primary = false)
@@ -213,20 +220,29 @@ private fun StopRow(stop: ColorStop, onChange: (ColorStop) -> Unit, onDelete: ((
 @Composable
 private fun ProfileEditor(profile: WheelProfile, update: ((WheelProfile) -> WheelProfile) -> Unit, graph: AppGraph) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val issues = profile.validationIssues()
+        if (issues.isNotEmpty()) {
+            Text("Corrija antes de rodar (o app usa valores seguros no lugar):", style = MaterialTheme.typography.titleMedium, color = BadRed)
+            issues.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium, color = BadRed) }
+        }
         Text("Velocidade", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            NumberField("Máxima", profile.maxSpeedKmh, { v -> update { it.copy(maxSpeedKmh = v.coerceAtLeast(5f)) } }, Modifier.weight(1f), 0, "km/h")
-            NumberField("Tiltback (0 = ?)", profile.tiltbackSpeedKmh, { v -> update { it.copy(tiltbackSpeedKmh = v.coerceAtLeast(0f)) } }, Modifier.weight(1f), 0, "km/h")
+            NumberField("Máxima", profile.maxSpeedKmh, { v -> update { it.copy(maxSpeedKmh = v) } }, Modifier.weight(1f), 0, "km/h", 5f..300f)
+            NumberField("Tiltback (0 = ?)", profile.tiltbackSpeedKmh, { v -> update { it.copy(tiltbackSpeedKmh = v) } }, Modifier.weight(1f), 0, "km/h", 0f..300f)
         }
         Text("Bateria (tensão do pack)", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            NumberField("Cheia", profile.fullVoltage, { v -> update { it.copy(fullVoltage = v) } }, Modifier.weight(1f), 1, "V")
-            NumberField("Vazia", profile.emptyVoltage, { v -> update { it.copy(emptyVoltage = v) } }, Modifier.weight(1f), 1, "V")
+            NumberField("Cheia", profile.fullVoltage, { v -> update { it.copy(fullVoltage = v) } }, Modifier.weight(1f), 1, "V", 10f..500f)
+            NumberField("Vazia", profile.emptyVoltage, { v -> update { it.copy(emptyVoltage = v) } }, Modifier.weight(1f), 1, "V", 5f..500f)
         }
-        NumberField("Nominal", profile.nominalVoltage, { v -> update { it.copy(nominalVoltage = v) } }, Modifier.fillMaxWidth(), 1, "V")
+        NumberField("Nominal", profile.nominalVoltage, { v -> update { it.copy(nominalVoltage = v) } }, Modifier.fillMaxWidth(), 1, "V", 10f..500f)
+        NumberField("Escala da tensão lida", profile.voltageScale, { v -> update { it.copy(voltageScale = v) } }, Modifier.fillMaxWidth(), 2, null, 0.5f..4f)
+        Text("Use 1,00 se a tensão mostrada no app bate com a da roda. Algumas Begode enviam uma fração da tensão (ex.: 2,00 dobra o valor). " +
+            "Mude e reconecte a roda para valer. Tensão fora da faixa do perfil põe a fita em falha em vez de mostrar verde.",
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            NumberField("Aviso abaixo de", profile.lowBatteryWarnPercent, { v -> update { it.copy(lowBatteryWarnPercent = v) } }, Modifier.weight(1f), 0, "%")
-            NumberField("Crítico em", profile.lowBatteryCriticalPercent, { v -> update { it.copy(lowBatteryCriticalPercent = v) } }, Modifier.weight(1f), 0, "%")
+            NumberField("Aviso abaixo de", profile.lowBatteryWarnPercent, { v -> update { it.copy(lowBatteryWarnPercent = v) } }, Modifier.weight(1f), 0, "%", 5f..60f)
+            NumberField("Crítico em", profile.lowBatteryCriticalPercent, { v -> update { it.copy(lowBatteryCriticalPercent = v) } }, Modifier.weight(1f), 0, "%", 1f..59f)
         }
         Text("PWM estimado (só se a roda não informar)", style = MaterialTheme.typography.titleMedium)
         Text("Mesma ideia das opções do WheelLog: PWM = velocidade ÷ (velocidade de rotação ÷ tensão de rotação × tensão atual × fator). " +
@@ -234,10 +250,10 @@ private fun ProfileEditor(profile: WheelProfile, update: ((WheelProfile) -> Whee
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val cal = profile.pwmCalibration
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            NumberField("Rotação", cal.rotationSpeedKmh, { v -> update { it.copy(pwmCalibration = cal.copy(rotationSpeedKmh = v.coerceAtLeast(1f))) } }, Modifier.weight(1f), 0, "km/h")
-            NumberField("a", cal.rotationVoltage, { v -> update { it.copy(pwmCalibration = cal.copy(rotationVoltage = v.coerceAtLeast(1f))) } }, Modifier.weight(1f), 0, "V")
+            NumberField("Rotação", cal.rotationSpeedKmh, { v -> update { it.copy(pwmCalibration = it.pwmCalibration.copy(rotationSpeedKmh = v)) } }, Modifier.weight(1f), 0, "km/h", 5f..300f)
+            NumberField("a", cal.rotationVoltage, { v -> update { it.copy(pwmCalibration = it.pwmCalibration.copy(rotationVoltage = v)) } }, Modifier.weight(1f), 0, "V", 10f..500f)
         }
-        NumberField("Fator de calibração", cal.powerFactor, { v -> update { it.copy(pwmCalibration = cal.copy(powerFactor = v.coerceIn(0.1f, 2f))) } }, Modifier.fillMaxWidth(), 2)
+        NumberField("Fator de calibração", cal.powerFactor, { v -> update { it.copy(pwmCalibration = it.pwmCalibration.copy(powerFactor = v)) } }, Modifier.fillMaxWidth(), 2, null, 0.3f..1.5f)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (profile.model == WheelModel.CUSTOM) BigButton("Excluir perfil", {
                 graph.update { s -> val rest = s.profiles.filter { it.id != profile.id }; s.copy(profiles = rest, activeProfileId = rest.first().id) }
@@ -245,7 +261,7 @@ private fun ProfileEditor(profile: WheelProfile, update: ((WheelProfile) -> Whee
             BigButton("Novo perfil", {
                 graph.update { s ->
                     val n = s.profiles.count { it.model == WheelModel.CUSTOM } + 1
-                    val copy = profile.copy(id = "custom-${System.currentTimeMillis()}", name = "Roda $n", model = WheelModel.CUSTOM)
+                    val copy = profile.sanitized().copy(id = "custom-${System.currentTimeMillis()}", name = "Roda $n", model = WheelModel.CUSTOM)
                     s.copy(profiles = s.profiles + copy, activeProfileId = copy.id)
                 }
             }, Modifier.weight(1f), primary = false)

@@ -22,6 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import apexled.core.Rgb
@@ -37,6 +39,7 @@ fun Swatch(color: Rgb, selected: Boolean = false, size: Int = 44, onClick: () ->
     Box(
         Modifier.size(size.dp).clip(CircleShape).background(color.toColor())
             .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline, CircleShape)
+            .semantics { contentDescription = "Cor ${color.toHex()}" + if (selected) ", selecionada" else "" }
             .clickable(onClick = onClick),
     )
 }

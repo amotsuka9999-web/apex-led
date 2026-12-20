@@ -42,6 +42,9 @@ object SettingsCodec {
         put("theme", s.theme.name)
         put("disclaimerAccepted", s.disclaimerAccepted)
         put("led", led(s.led))
+        put("hapticAlerts", s.hapticAlerts)
+        put("sessionActive", s.sessionActive)
+        put("onboardingDismissed", s.onboardingDismissed)
     }.toString()
 
     fun decode(json: String?): AppSettings {
@@ -50,7 +53,7 @@ object SettingsCodec {
             val o = JSONObject(json)
             val d = AppSettings()
             val profiles = o.optJSONArray("profiles")?.let { a ->
-                (0 until a.length()).mapNotNull { runCatching { profile(a.getJSONObject(it)) }.getOrNull() }
+                (0 until a.length()).mapNotNull { runCatching { profile(a.getJSONObject(it)).sanitized() }.getOrNull() }
             }?.takeIf { it.isNotEmpty() } ?: d.profiles
             AppSettings(
                 profiles = profiles,
@@ -66,6 +69,9 @@ object SettingsCodec {
                 theme = enumOr(o.optString("theme"), d.theme),
                 disclaimerAccepted = o.optBoolean("disclaimerAccepted", false),
                 led = o.optJSONObject("led")?.let(::led) ?: d.led,
+                hapticAlerts = o.optBoolean("hapticAlerts", d.hapticAlerts),
+                sessionActive = o.optBoolean("sessionActive", false),
+                onboardingDismissed = o.optBoolean("onboardingDismissed", false),
             )
         } catch (e: Exception) {
             AppSettings()
@@ -96,6 +102,7 @@ object SettingsCodec {
         put("flashAbovePwm", p.flashAbovePwm.toDouble())
         put("lowBatteryWarnPercent", p.lowBatteryWarnPercent.toDouble())
         put("lowBatteryCriticalPercent", p.lowBatteryCriticalPercent.toDouble())
+        put("voltageScale", p.voltageScale.toDouble())
     }
 
     private fun profile(o: JSONObject): WheelProfile {
@@ -133,6 +140,7 @@ object SettingsCodec {
             flashAbovePwm = f("flashAbovePwm", base.flashAbovePwm).coerceIn(0.3f, 1f),
             lowBatteryWarnPercent = f("lowBatteryWarnPercent", base.lowBatteryWarnPercent),
             lowBatteryCriticalPercent = f("lowBatteryCriticalPercent", base.lowBatteryCriticalPercent),
+            voltageScale = f("voltageScale", base.voltageScale),
         )
     }
 

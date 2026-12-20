@@ -41,10 +41,12 @@ import apexled.app.ui.components.SectionCard
 import apexled.app.ui.components.SimulatorPanel
 import apexled.app.ui.components.StatusPill
 import apexled.app.ui.components.SwitchRow
-import apexled.core.LedLinkState
+import apexled.app.LedUi
 import apexled.core.SourceKind
 import apexled.core.SourceStatus
 import apexled.core.Telemetry
+import apexled.core.WheelHealth
+import apexled.safety.SafetyStatus
 import apexled.data.ble.BlePermissions
 import java.util.Locale
 
@@ -58,21 +60,28 @@ private fun SourceKind.label() = when (this) {
 fun HomeScreen(graph: AppGraph) {
     val ctx = LocalContext.current
     val settings by graph.settings.collectAsState()
-    val ledLink by graph.ledLink.collectAsState()
+    val ledUi by graph.ledUi.collectAsState()
     val ledName by graph.ledName.collectAsState()
+    val ledError by graph.ledError.collectAsState()
     val srcStatus by graph.sourceStatus.collectAsState()
+    val health by graph.wheelHealth.collectAsState()
     val telemetry by graph.telemetry.collectAsState()
     val safety by graph.safety.collectAsState()
     val model by graph.detectedModel.collectAsState()
     val source by graph.source.collectAsState()
     val notice by graph.notice.collectAsState()
     val rssi by graph.gattRssi.collectAsState()
+    val bridgeNote by graph.bridgeNote.collectAsState()
+    val hasPerm by graph.permissionGranted.collectAsState()
 
-    var hasPerm by remember { mutableStateOf(BlePermissions.hasAll(ctx)) }
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        hasPerm = BlePermissions.hasAll(ctx)
-    }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { graph.refreshPermission() }
     var scan by remember { mutableStateOf<ScanTarget?>(null) }
+
+    fun requestPermissions() {
+        val perms = BlePermissions.required().toMutableList()
+        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
+        permLauncher.launch(perms.toTypedArray())
+    }
 
     // Perfil automático pelo modelo que a própria roda informa (só o protocolo Veteran informa).
     LaunchedEffect(model, settings.autoDetectProfile) {
@@ -92,13 +101,31 @@ fun HomeScreen(graph: AppGraph) {
             }
         }
 
-        if (!hasPerm) {
+        // ---- Primeiros passos --------------------------------------------------------------
+        val stepPerm = hasPerm
+        val stepLed = ledUi == LedUi.CONNECTED || ledUi == LedUi.SIMULATED
+        val stepWheel = settings.source == SourceKind.SIMULATOR || settings.source == SourceKind.WHEELLOG_BRIDGE || settings.wheelAddress != null
+        val stepRunning = source != null
+        if (!settings.onboardingDismissed && !(stepPerm && stepLed && stepWheel && stepRunning)) {
+            SectionCard("Primeiros passos", "Siga na ordem; cada item vira ✔ sozinho.") {
+                StepRow(stepPerm, "1. Permitir o Bluetooth") { if (!stepPerm) BigButton("Permitir", ::requestPermissions, Modifier.fillMaxWidth()) }
+                StepRow(stepLed, "2. Conectar a fita (ou usar a simulada)") {
+                    if (!stepLed) BigButton("Buscar fita", { scan = ScanTarget.LED }, Modifier.fillMaxWidth(), enabled = stepPerm)
+                }
+                StepRow(stepWheel, "3. Escolher a roda") {
+                    if (!stepWheel) BigButton("Escolher roda", { scan = ScanTarget.WHEEL }, Modifier.fillMaxWidth(), enabled = stepPerm)
+                }
+                StepRow(stepRunning, "4. Iniciar e conferir as cores") {
+                    if (!stepRunning) Text("Use o botão Conectar / iniciar abaixo. Para treinar sem hardware, escolha a fonte Simulador.",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                BigButton("Dispensar", { graph.update { it.copy(onboardingDismissed = true) } }, Modifier.fillMaxWidth(), primary = false)
+            }
+        }
+
+        if (!hasPerm && settings.onboardingDismissed) {
             SectionCard("Permissões", "O Bluetooth precisa de autorização para buscar e conectar.") {
-                BigButton("Conceder permissões", {
-                    val perms = BlePermissions.required().toMutableList()
-                    if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
-                    permLauncher.launch(perms.toTypedArray())
-                }, Modifier.fillMaxWidth())
+                BigButton("Conceder permissões", ::requestPermissions, Modifier.fillMaxWidth())
             }
         }
 
@@ -107,24 +134,34 @@ fun HomeScreen(graph: AppGraph) {
             SwitchRow("Fita simulada (sem Bluetooth)", settings.ledSimulated, { graph.setLedSimulated(it) },
                 hint = "Mostra a fita na tela e registra os comandos. Útil para testar sem o hardware.")
             if (!settings.ledSimulated) {
-                val (t, c) = when (ledLink) {
-                    LedLinkState.CONNECTED -> "Conectada" to OkGreen
-                    LedLinkState.CONNECTING -> "Conectando…" to WarnAmber
-                    LedLinkState.RECONNECTING -> "Reconectando…" to WarnAmber
-                    LedLinkState.SCANNING -> "Buscando…" to WarnAmber
-                    LedLinkState.DISCONNECTED -> "Desconectada" to BadRed
+                val (t, c) = when (ledUi) {
+                    LedUi.CONNECTED -> "Conectada" to OkGreen
+                    LedUi.CONNECTING -> "Conectando…" to WarnAmber
+                    LedUi.RECONNECTING -> "Reconectando…" to WarnAmber
+                    LedUi.DISCONNECTED -> "Desconectada" to BadRed
+                    LedUi.NEEDS_PERMISSION -> "Sem permissão de Bluetooth" to BadRed
+                    LedUi.NOT_CHOSEN -> "Nenhuma fita escolhida" to WarnAmber
+                    LedUi.SIMULATED -> "Simulada" to WarnAmber
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatusPill(t, c)
-                    if (ledLink == LedLinkState.CONNECTED) rssi?.let { Text("$it dBm", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium) }
+                    if (ledUi == LedUi.CONNECTED) rssi?.let { Text("$it dBm", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium) }
                 }
                 Text(
                     (settings.ledName ?: ledName ?: "Nenhuma fita escolhida") + (settings.ledAddress?.let { "  ·  $it" } ?: ""),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (ledUi != LedUi.CONNECTED) ledError?.let {
+                    Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                }
+                if (ledUi == LedUi.DISCONNECTED || ledUi == LedUi.RECONNECTING) {
+                    Text("Enquanto a fita estiver desconectada ela MANTÉM a última cor: não confie nas luzes.",
+                        style = MaterialTheme.typography.labelMedium, color = WarnAmber)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     BigButton("Buscar fita", { scan = ScanTarget.LED }, Modifier.weight(1f), enabled = hasPerm)
-                    if (ledLink != LedLinkState.DISCONNECTED) BigButton("Desconectar", { graph.disconnectLed() }, Modifier.weight(1f), primary = false)
+                    if (ledUi == LedUi.CONNECTED || ledUi == LedUi.CONNECTING || ledUi == LedUi.RECONNECTING)
+                        BigButton("Desconectar", { graph.disconnectLed() }, Modifier.weight(1f), primary = false)
                     else if (settings.ledAddress != null) BigButton("Reconectar", { graph.connectLed(settings.ledAddress!!, settings.ledName) },
                         Modifier.weight(1f), primary = false, enabled = hasPerm)
                 }
@@ -137,7 +174,7 @@ fun HomeScreen(graph: AppGraph) {
             ChipRow(SourceKind.entries, settings.source, { it.label() }, { k -> if (!running) graph.update { s -> s.copy(source = k) } })
             if (running) Text("Pare a conexão para trocar a fonte.", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Perfil", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            ChipRow(settings.profiles, settings.activeProfile, { it.name }, { p -> graph.update { it.copy(activeProfileId = p.id) } })
+            ChipRow(settings.profiles, settings.editableProfile, { it.name }, { p -> graph.update { it.copy(activeProfileId = p.id) } })
 
             when (settings.source) {
                 SourceKind.SIMULATOR -> Text("Telemetria falsa para testar a fita e a segurança sem a roda.", style = MaterialTheme.typography.bodyMedium)
@@ -148,28 +185,31 @@ fun HomeScreen(graph: AppGraph) {
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     BigButton("Escolher roda", { scan = ScanTarget.WHEEL }, Modifier.fillMaxWidth(), primary = false, enabled = hasPerm && !running)
                 }
-                SourceKind.WHEELLOG_BRIDGE -> Text(
-                    "Lê os broadcasts que o WheelLog já emite (com.cooper.wheellog.wheelDataAvailable). Abra o WheelLog e conecte a roda por lá. " +
-                        "Não é uma API oficial e pode mudar. Ainda não testado em aparelho.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                SourceKind.WHEELLOG_BRIDGE -> {
+                    Text(
+                        "Lê os broadcasts que o WheelLog já emite. Abra o WheelLog e conecte a roda por lá. Só aceita dados do próprio WheelLog " +
+                            "(Android 14+). Não é uma API oficial e pode mudar. Ainda não testado em aparelho.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    bridgeNote?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = WarnAmber) }
+                }
             }
 
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                val (t, c) = when (val s = srcStatus) {
-                    is SourceStatus.Connected -> ("Conectada" + (model?.let { " · $it" } ?: "")) to OkGreen
-                    is SourceStatus.Connecting -> "Conectando…" to WarnAmber
-                    is SourceStatus.Failed -> "Falha" to BadRed
-                    SourceStatus.Idle -> "Parada" to MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                StatusPill(t, c)
+            val (t, c) = when (health) {
+                WheelHealth.OK -> ("Recebendo dados" + (model?.let { " · $it" } ?: "")) to OkGreen
+                WheelHealth.NO_DATA -> "Conectada, mas SEM DADOS" to WarnAmber
+                WheelHealth.CONNECTING -> "Conectando…" to WarnAmber
+                WheelHealth.FAILED -> "Falha na conexão" to BadRed
+                WheelHealth.OFF -> "Parada" to MaterialTheme.colorScheme.onSurfaceVariant
             }
+            StatusPill(t, c)
             (srcStatus as? SourceStatus.Connecting)?.detail?.takeIf { it.isNotBlank() }?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             (srcStatus as? SourceStatus.Failed)?.let { Text(it.reason, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error) }
 
-            if (!running) BigButton("Conectar / iniciar", { graph.startSource() }, Modifier.fillMaxWidth(), enabled = settings.source == SourceKind.SIMULATOR || hasPerm || settings.source == SourceKind.WHEELLOG_BRIDGE)
+            if (!running) BigButton("Conectar / iniciar", { graph.startSource() }, Modifier.fillMaxWidth(),
+                enabled = settings.source != SourceKind.DIRECT_BLE || hasPerm)
             else DangerButton("Parar", { graph.stopSource() }, Modifier.fillMaxWidth())
         }
 
@@ -178,13 +218,12 @@ fun HomeScreen(graph: AppGraph) {
 
         safety?.let { s ->
             SectionCard("Margem de segurança") {
-                SafetyMeter(settings.activeProfile.pwmStops, s.usage)
-                Text(
-                    String.format(Locale.US, "%s · margem %.0f%%", s.level.label, s.margin * 100) +
-                        (s.limiting?.let { " · limita: ${it.label}" } ?: "") +
-                        if (s.status == apexled.safety.SafetyStatus.NO_SIGNAL) " · SEM DADOS DA RODA" else "",
+                SafetyMeter(settings.activeProfile.pwmStops, if (s.status == SafetyStatus.NORMAL) s.usage else null)
+                if (s.status != SafetyStatus.NORMAL) {
+                    Text("FALHA: " + (s.faultReason?.message ?: "sem dados"), style = MaterialTheme.typography.titleMedium, color = WarnAmber)
+                } else Text(
+                    String.format(Locale.US, "%s · margem %.0f%%", s.level.label, s.margin * 100) + (s.limiting?.let { " · limita: ${it.label}" } ?: ""),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (s.status == apexled.safety.SafetyStatus.NO_SIGNAL) WarnAmber else MaterialTheme.colorScheme.onBackground,
                 )
             }
         }
@@ -198,6 +237,15 @@ fun HomeScreen(graph: AppGraph) {
                 else graph.update { it.copy(wheelAddress = d.address, wheelName = d.name) }
             })
         }
+    }
+}
+
+@Composable
+private fun StepRow(done: Boolean, title: String, action: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text((if (done) "✔  " else "○  ") + title, style = MaterialTheme.typography.bodyLarge,
+            color = if (done) OkGreen else MaterialTheme.colorScheme.onSurface)
+        if (!done) action()
     }
 }
 

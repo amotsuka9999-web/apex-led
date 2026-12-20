@@ -30,6 +30,7 @@ import apexled.core.ColorOrder
 import apexled.core.LedCommand
 import apexled.core.Rgb
 import apexled.core.StripIc
+import apexled.core.restore
 import kotlinx.coroutines.delay
 
 /** Aba Config: tipo de CI, ordem de cor, número de pixels e teste de fita. */
@@ -44,10 +45,16 @@ fun StripScreen(graph: AppGraph) {
 
     LaunchedEffect(testing) {
         if (testing) {
-            for (c in listOf(Rgb(255, 0, 0), Rgb(0, 255, 0), Rgb(0, 0, 255), Rgb(255, 255, 255))) {
-                led.send(LedCommand.Solid(c, 255)); delay(900)
+            val before = state
+            try {
+                for (c in listOf(Rgb(255, 0, 0), Rgb(0, 255, 0), Rgb(0, 0, 255), Rgb(255, 255, 255))) {
+                    if (graph.safetyDriving.value) break          // a segurança assumiu a fita: interrompe o teste
+                    led.send(LedCommand.Solid(c, 255)); delay(900)
+                }
+            } finally {
+                if (!graph.safetyDriving.value) led.restore(before)   // devolve a cor que estava antes do teste
+                testing = false
             }
-            testing = false
         }
     }
 
@@ -90,6 +97,18 @@ fun StripScreen(graph: AppGraph) {
                 BigButton("Azul", { led.send(LedCommand.Solid(Rgb(0, 0, 255), 255)) }, Modifier.weight(1f), enabled = !locked, primary = false)
             }
             BigButton(if (testing) "Testando…" else "Sequência R → G → B → branco", { testing = true }, Modifier.fillMaxWidth(), enabled = !locked && !testing)
+        }
+
+        SectionCard("Segundo plano", "Para a conexão não cair com a tela apagada") {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            Text("Alguns celulares fecham apps em segundo plano para economizar bateria. Se a fita ou a roda desconectarem com a tela apagada, " +
+                "libere o app da otimização de bateria.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            BigButton("Abrir ajustes de bateria", {
+                runCatching {
+                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }, Modifier.fillMaxWidth(), primary = false)
         }
 
         SectionCard("Aparência") {
