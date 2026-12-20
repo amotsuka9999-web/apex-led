@@ -70,4 +70,37 @@ class SettingsCodecTest {
         assertEquals(WheelModel.CUSTOM, s.profiles.single().model)
         assertTrue(s.profiles.single().pwmStops.size >= 2)
     }
+
+    @Test fun newFieldsRoundTripAndDefaultSafely() {
+        val d = AppSettings()
+        val back = SettingsCodec.decode(SettingsCodec.encode(d.copy(hapticAlerts = false, sessionActive = true, onboardingDismissed = true,
+            profiles = d.profiles.map { it.copy(voltageScale = 2f) })))
+        assertEquals(false, back.hapticAlerts)
+        assertEquals(true, back.sessionActive)
+        assertEquals(true, back.onboardingDismissed)
+        assertEquals(2f, back.profiles.first().voltageScale)
+        val old = SettingsCodec.decode("""{"v":1}""")      // arquivo de versão anterior, sem os campos novos
+        assertEquals(true, old.hapticAlerts); assertEquals(false, old.sessionActive); assertEquals(1f, old.profiles.first().voltageScale)
+    }
+
+    @Test fun profilesLoadedFromDiskAreAlwaysSane() {
+        val json = """{"profiles":[{"id":"x","name":"","model":"CUSTOM","fullVoltage":"NaN","emptyVoltage":9999,
+            "maxSpeedKmh":-5,"voltageScale":0,"rotationSpeedKmh":0,"flashAbovePwm":7,"lowBatteryWarnPercent":1,"lowBatteryCriticalPercent":90}]}"""
+        val p = SettingsCodec.decode(json).profiles.single()
+        assertTrue(p.fullVoltage.isFinite() && p.emptyVoltage < p.fullVoltage)
+        assertTrue(p.maxSpeedKmh >= 5f)
+        assertTrue(p.voltageScale in 0.5f..4f)
+        assertTrue(p.flashAbovePwm in 0.3f..1f)
+        assertTrue(p.lowBatteryCriticalPercent < p.lowBatteryWarnPercent)
+        assertTrue(p.validationIssues().isEmpty(), p.validationIssues().toString())
+        assertTrue(p.name.isNotBlank())
+    }
+
+    @Test fun activeProfileUsedAtRuntimeIsSanitizedWhileEditableOneIsRaw() {
+        val d = AppSettings()
+        val broken = d.copy(profiles = d.profiles.map { if (it.id == d.activeProfileId) it.copy(emptyVoltage = 999f) else it })
+        assertTrue(broken.editableProfile.validationIssues().isNotEmpty())     // o editor mostra o erro
+        assertTrue(broken.activeProfile.validationIssues().isEmpty())           // a execução usa valores seguros
+        assertTrue(broken.activeProfile.emptyVoltage < broken.activeProfile.fullVoltage)
+    }
 }

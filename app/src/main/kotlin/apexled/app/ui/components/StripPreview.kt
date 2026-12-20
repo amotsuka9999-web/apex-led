@@ -21,6 +21,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import apexled.core.LedFrame
 import apexled.core.LedState
@@ -85,9 +87,16 @@ fun StripPreview(state: LedState, modifier: Modifier = Modifier, caption: String
     }
     val shown = minOf(state.pixelCount, 48).coerceAtLeast(8)
     val px = previewPixels(state, shown, tick)
+    val description = when {
+        !state.power -> "Prévia da fita: desligada"
+        state.bar != null -> "Prévia da fita: barra de margem, ${(state.bar.fraction * 100).toInt()} por cento"
+        state.effectId == LedState.EFFECT_SOLID -> "Prévia da fita: cor sólida #${px.firstOrNull()?.toHex() ?: "000000"}"
+        else -> "Prévia da fita: efeito ${Sp621eEffects.find(state.effectId)?.name ?: "dinâmico"}"
+    }
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Canvas(
-            Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF05070A)),
+            Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF05070A))
+                .semantics { contentDescription = description },
         ) {
             val gap = 3.dp.toPx()
             val w = (size.width - gap * (shown + 1)) / shown

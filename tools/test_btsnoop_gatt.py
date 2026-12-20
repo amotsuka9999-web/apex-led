@@ -65,10 +65,20 @@ class T(unittest.TestCase):
             self.assertEqual(len(ev), 1)
             self.assertEqual(ev[0]["att"], att)
 
+    def test_rejects_absurd_record_length(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x.log")
+            with open(p, "wb") as f:
+                f.write(b.BTSNOOP_MAGIC + struct.pack(">II", 1, 1002))
+                f.write(struct.pack(">IIIIq", 0xFFFFFFF0, 0xFFFFFFF0, 0, 0, b.BTSNOOP_EPOCH_DELTA))
+            with self.assertRaises(SystemExit):
+                list(b.parse(p))
+
     def test_rejects_non_btsnoop(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "x.log")
-            open(p, "wb").write(b"hello world, not a log file")
+            with open(p, "wb") as f:
+                f.write(b"hello world, not a log file")
             with self.assertRaises(SystemExit):
                 list(b.parse(p))
 

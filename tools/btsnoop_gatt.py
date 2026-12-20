@@ -26,6 +26,7 @@ BTSNOOP_MAGIC = b"btsnoop\x00"
 # Microssegundos entre 0000-01-01 e 1970-01-01 (época do btsnoop).
 BTSNOOP_EPOCH_DELTA = 0x00DCDDB30F2F8000
 
+MAX_RECORD = 1 << 20   # 1 MiB: bem acima de qualquer pacote HCI real
 ATT_CID = 0x0004
 ATT_OPS = {
     0x12: "Write Request", 0x52: "Write Command", 0x13: "Write Response",
@@ -54,6 +55,8 @@ def read_records(path):
             if len(rec) < 24:
                 return
             orig_len, incl_len, flags, _drops, ts = struct.unpack(">IIIIq", rec)
+            if incl_len > MAX_RECORD:       # arquivo corrompido/malicioso: não aloca memória à toa
+                raise SystemExit(f"Registro de {incl_len} bytes é grande demais para um pacote HCI: arquivo corrompido?")
             data = f.read(incl_len)
             if len(data) < incl_len:
                 return
