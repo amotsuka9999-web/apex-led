@@ -24,3 +24,12 @@ Faça **com a roda parada e levantada**, depois em baixa velocidade num local se
 ## Sistema
 - [ ] Foreground service mantém tudo com a tela apagada por 10+ min (Android 17; desative otimização de bateria se necessário)?
 - [ ] Permissões Bluetooth/notificações pedidas corretamente?
+
+## Alertas e falhas (novo)
+- [ ] Com a segurança ativa e a fita verde, afaste o celular da fita até desconectar: em ~2 s vibra, aparece o banner vermelho e a notificação? A fita realmente **mantém a última cor** (esperado, é o limite do hardware)?
+- [ ] Desligue a roda: após ~1,5 s a fita vira âmbar, o celular vibra e a pílula mostra "Roda sem dados"?
+- [ ] Force-pare o app (Configurações → Forçar parada) com a roda conectada e reabra: ele reconecta sozinho?
+- [ ] Toque em "Parar" na notificação: a fita volta à cor manual **antes** de desconectar?
+- [ ] Com WheelLog como fonte (Android 14+): outro app consegue enganar o app com um broadcast? (o contador "ignorado(s)" deve subir)
+- [ ] Perfil Begode: a tensão exibida confere com a da roda? Se não, ajuste a "Escala da tensão lida".
+- [ ] Revogue a permissão de Bluetooth nas Configurações com a roda conectada: o app avisa em vez de fechar?

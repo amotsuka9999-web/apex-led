@@ -22,6 +22,19 @@ App Android (Kotlin + Jetpack Compose + Material 3) que lê a telemetria de um m
 | Ponte com o WheelLog | ⚠️ viável pelo código, **não testada em aparelho** |
 
 Tudo que depende de hardware está em [docs/testes-em-campo.md](docs/testes-em-campo.md).
+O que foi encontrado numa auditoria de código e o que mudou por causa dela: [docs/auditoria.md](docs/auditoria.md).
+
+## O que o app faz quando algo dá errado
+
+| Situação | O que a fita mostra | O que o app faz |
+|---|---|---|
+| A roda para de enviar dados (>1,5 s) | **Âmbar** pulsando (configurável) | Banner vermelho, vibração e notificação |
+| Chegam dados **inválidos** (PWM desconhecido, tensão absurda/escala errada, valores não numéricos) | **Âmbar** — *nunca* verde — com o motivo na tela | Mesmo alerta |
+| Broadcast forjado de outro app (ponte WheelLog) | Ignorado | Contador de descartes na tela; no Android 14+ só aceita o pacote do WheelLog |
+| O motor de segurança lança uma exceção | **Âmbar** e o ciclo continua | Aviso na tela; o app não fecha |
+| **A fita desconecta, o Bluetooth cai ou o app é fechado** | ⚠ **MANTÉM A ÚLTIMA COR** (o SP621E não tem como saber) | Vibração + notificação em até ~2 s; tenta reconectar sozinho; ao reabrir, retoma a roda |
+
+Esse último caso **não tem solução só por software**: se o app morrer, ninguém atualiza a fita. Por isso o app avisa por vibração e por notificação, e por isso as luzes nunca devem ser a única fonte de informação.
 
 ## Como compilar e instalar
 
@@ -42,11 +55,12 @@ minSdk 26, targetSdk 35. Interface em português do Brasil, tema escuro por padr
 2. **Teste sem hardware**: deixe "Fita simulada" ligada, escolha fonte **Simulador**, toque em *Conectar / iniciar* e vá à aba **Segurança**: use os cenários (aceleração, frenagem, subida, perda de sinal) ou os sliders e veja a fita mudar.
 3. **Fita real**: desligue "Fita simulada", *Buscar fita*, escolha o SP621E. Na aba **Config** use o teste R→G→B→branco; se o vermelho sair verde, troque a ordem de cor.
 4. **Roda real (BLE direto, recomendado)**: **feche o WheelLog** (a roda só aceita uma conexão por vez), escolha o perfil (Nosfet Apex ou Begode A2), *Escolher roda* → *Conectar*. Há foreground service: a conexão continua com a tela apagada.
+   O assistente **Primeiros passos** na tela Início marca ✔ cada etapa. Se a conexão com a roda for interrompida (app fechado/morto pelo Android), ao reabrir o app ele reconecta sozinho.
 5. **Segurança**: modo Combinado (padrão) usa o pior entre PWM, velocidade e bateria baixa. Faixas, histerese, suavização e falha de sinal são editáveis.
 
 ### Cada roda
 - **Nosfet Apex** (protocolo Veteran, versão 42 no WheelLog): informa **PWM de hardware**; o app mostra o modelo detectado. Os valores iniciais do perfil (velocidade máxima, tensões) são **palpites** — confira.
-- **Begode A2** (protocolo Gotway/Begode): com firmware original **não informa PWM**; o app **estima** (velocidade ÷ velocidade máxima na tensão atual, igual ao WheelLog). Ajuste a calibração do perfil até o PWM mostrado chegar perto de 100% no limite real (tiltback). Firmwares novos que enviam o frame 0x07 usam PWM medido.
+- **Begode A2** (protocolo Gotway/Begode): se a tensão mostrada no app for diferente da da roda, ajuste a **Escala da tensão lida** no perfil (algumas Begode enviam uma fração da tensão). Com firmware original **não informa PWM**; o app **estima** (velocidade ÷ velocidade máxima na tensão atual, igual ao WheelLog). Ajuste a calibração do perfil até o PWM mostrado chegar perto de 100% no limite real (tiltback). Firmwares novos que enviam o frame 0x07 usam PWM medido.
 
 ### Fontes de dados (`WheelDataSource`)
 1. **`DirectBleSource`** — principal. O app conecta direto (serviço `FFE0`/característica `FFE1`).
